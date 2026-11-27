@@ -12,3 +12,12 @@
 - **新增**：`docs/科室负责人绩效操作指南.docx`（由同名 Markdown 转换，含 6 张截图、9 张表格）。
 - **转换口径**：标题层级映射为 Word 标题样式；表格用 Table Grid；图片居中 + 图注（图1~图6）；正文中文用微软雅黑、代码用 Consolas。
 - **未改动**：Markdown 源文件保持原样，后续以 md 为准，Word 为分发版本。
+
+## [2026-11-28 01:30:00] 新增统筹分配权限上线脚本（含手术室授权）
+
+- **新增**：`sqlserver/PERF_AUTH_SCOPE_SETUP.sql`（幂等，可重复执行）
+  1. 表结构升级：`ads_perf_dept_user_auth` 加 `resource_type/resource_code/action`，老数据回填 `UNIT`，`unit_code` 放宽可空；
+  2. 授权数据：护理部主任 林杰（0086）→ 单元 **12 个（护理系列 11 + 手术室 100006）** + 池 `POOL_NURSE`；
+  3. 末尾输出校验结果。
+- **口径**：授权使用**显式单元清单**，不按职系推导（保证跨职系配置也能授权）。
+- **验证**：在本机库执行成功：`TRANSFER_ADMIN` → UNIT 12 行 / POOL 1 行。
