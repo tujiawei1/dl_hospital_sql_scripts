@@ -11,7 +11,7 @@ BEGIN
         custom_code  VARCHAR(60)   NOT NULL,   -- 资产编码（前端组件 key / 路由 name）
         custom_name  NVARCHAR(100) NOT NULL,   -- 展示名
         custom_type  VARCHAR(20)   NOT NULL,   -- REPORT / MENU / SCRIPT / API
-        tenant_code  VARCHAR(20)   NOT NULL,   -- 机构编码（perf.org.code）
+        org_code     VARCHAR(20)   NOT NULL,   -- 机构编码（perf.org.code，与库内 ORG_CODE 对齐）
         path         NVARCHAR(200) NULL,       -- 组件路径或接口前缀
         description  NVARCHAR(500) NULL,
         enabled      INT           NOT NULL DEFAULT(1),
@@ -25,20 +25,20 @@ ELSE PRINT N'dim_tenant_custom 已存在，跳过建表';
 /* 幂等登记：大连（1001）的两个定制报表 */
 MERGE dbo.dim_tenant_custom AS t
 USING (SELECT 'orderScore' AS custom_code) AS s
-ON t.custom_code = s.custom_code AND t.tenant_code = '1001'
+ON t.custom_code = s.custom_code AND t.org_code = '1001'
 WHEN NOT MATCHED THEN
-    INSERT (custom_code, custom_name, custom_type, tenant_code, path, description, enabled)
+    INSERT (custom_code, custom_name, custom_type, org_code, path, description, enabled)
     VALUES ('orderScore', N'开单积分明细', 'REPORT', '1001',
             'views/reportCenter/dalianOrderScore/index.vue',
             N'按核算单元 × 开单医生 × 项目展示数量与金额（定制，不落库）', 1);
 
 MERGE dbo.dim_tenant_custom AS t
 USING (SELECT 'postCoefficient' AS custom_code) AS s
-ON t.custom_code = s.custom_code AND t.tenant_code = '1001'
+ON t.custom_code = s.custom_code AND t.org_code = '1001'
 WHEN NOT MATCHED THEN
-    INSERT (custom_code, custom_name, custom_type, tenant_code, path, description, enabled)
+    INSERT (custom_code, custom_name, custom_type, org_code, path, description, enabled)
     VALUES ('postCoefficient', N'科室岗位系数汇总', 'REPORT', '1001',
             'views/reportCenter/dalianPostCoefficient/index.vue',
             N'按核算单元/职系/岗位汇总人数、天数与系数（定制，含人员明细）', 1);
 
-SELECT custom_code, custom_name, custom_type, tenant_code, enabled FROM dbo.dim_tenant_custom ORDER BY id;
+SELECT custom_code, custom_name, custom_type, org_code, enabled FROM dbo.dim_tenant_custom ORDER BY id;
