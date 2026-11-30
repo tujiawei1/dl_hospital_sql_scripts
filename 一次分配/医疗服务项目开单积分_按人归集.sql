@@ -16,12 +16,14 @@
             ──▶ dbo.[DWD_FIN_CALC_ALLOC1_DETAIL_LOG] (落库 Target: ITEM_MED_SVC_ORDER_SCORE_BY_STAFF)
 
   ── 关键约束 ──
-  1. 归集单元优先取 cte_staff_post；未匹配岗位系数时**回退开单科室映射单元**（不再丢行）→ 两版本总额相等。
+  1. 归集单元优先取 cte_staff_post；未匹配岗位系数时回退开单科室映射单元（不丢行）→ 两版本总额相等。
+     人员编码：优先主数据工号；无工号时用 'HIS:<开单人员代码>'；都没有才落 'UNKNOWN'（保证唯一键不冲突）。
   2. RVU 按单元职系动态路由：1001 护理 / 1011 临床 / 1036 医技，其余兜底 RVU_VAL。
   3. '{year}'/'{month}' 仅用于账期与读取块；'{start_time}'/'{end_time}' 仅作用于缴费时间；{struct_codes} 为单元过滤集。
   4. ITEM_CODE 与按科室口径的 ITEM_MED_SVC_ORDER_SCORE 并存；若替换需改《一次分配最终绩效金额.sql》。
 
   修改日志：
+  2026-11-30 16:55:00 | 修复 | 无工号人员不再统一落 UNKNOWN：改用 HIS:<人员代码>，避免同单元同项目多未匹配人员撞唯一键。
   2026-11-30 15:55:00 | 口径对齐 | RVU 改按开单科室单元职系计算（逐行积分不变）；归集单元优先岗位系数、未匹配回退开单科室单元。
   2026-11-30 15:40:00 | 新建 | 按开单医生归集开单积分（单元由 cte_staff_post 决定），ITEM_CODE=ITEM_MED_SVC_ORDER_SCORE_BY_STAFF。
   =============================================================================== */
@@ -216,8 +218,13 @@ joined AS (
         -- 归集单元：岗位系数优先，缺失回退开单科室映射单元（不丢行）
         ISNULL(sp.[unit_code], ISNULL(ou.[UNIT_CODE], N'UNKNOWN'))      AS UNIT_CODE,
         ISNULL(um.[UNIT_NAME], ISNULL(ou.[UNIT_NAME], N'未映射核算单元')) AS UNIT_NAME,
-        ISNULL(mdm.[staff_code], N'UNKNOWN')           AS STAFF_CODE,
-        ISNULL(sn.[STAFF_NAME], f.[ORDER_STAFF_NAME])  AS STAFF_NAME,
+        -- 人员编码兜底：无主数据工号时用 HIS 人员代码（HIS:<id>），避免全部塌缩成 UNKNOWN 撞唯一键
+        CASE
+            WHEN mdm.[staff_code] IS NOT NULL THEN mdm.[staff_code]
+            WHEN f.[ORDER_STAFF_ID] IS NOT NULL THEN N'HIS:' + CAST(f.[ORDER_STAFF_ID] AS NVARCHAR(20))
+            ELSE N'UNKNOWN'
+        END                                            AS STAFF_CODE,
+        ISNULL(sn.[STAFF_NAME], ISNULL(f.[ORDER_STAFF_NAME], N'未知开单医生')) AS STAFF_NAME,
         f.[QTY],
         f.[AMOUNT]
     FROM fact_raw AS f
