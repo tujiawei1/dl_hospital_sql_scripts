@@ -243,6 +243,9 @@ joined AS (
 ),
 
 -- ── Logical CTE: 核算单元 × 开单医生 × 项目 聚合 ──
+--   说明：RVU 按开单科室单元职系逐行计算（保证与按科室口径总额一致）；
+--         同一（单元×人×项目）下若开单科室跨多个职系，汇总后以【数量×系数加权】的有效点数输出，
+--         不得把 RVU 放进 GROUP BY（否则唯一键不含 RVU 会拆行撞键）。
 agg AS (
     SELECT
         j.[UNIT_CODE],
@@ -253,8 +256,11 @@ agg AS (
         j.[PROJ_NAME],
         j.[ITEM_CAT_CODE],
         j.[ITEM_CAT_NAME],
-        j.[RVU_VAL],
         j.[DECISION_COFF],
+        CAST(CASE
+                 WHEN SUM(j.[QTY] * j.[DECISION_COFF]) = 0 THEN CAST(0 AS DECIMAL(18,8))
+                 ELSE SUM(j.[QTY] * j.[RVU_VAL] * j.[DECISION_COFF]) / SUM(j.[QTY] * j.[DECISION_COFF])
+             END AS DECIMAL(18,8)) AS RVU_VAL,
         CAST(SUM(j.[QTY])    AS DECIMAL(18,8)) AS TOTAL_QTY,
         CAST(SUM(j.[AMOUNT]) AS DECIMAL(18,8)) AS TOTAL_AMOUNT,
         CAST(SUM(j.[QTY] * j.[RVU_VAL] * j.[DECISION_COFF]) AS DECIMAL(18,8)) AS DECISION_SCORE
@@ -270,7 +276,6 @@ agg AS (
         j.[PROJ_NAME],
         j.[ITEM_CAT_CODE],
         j.[ITEM_CAT_NAME],
-        j.[RVU_VAL],
         j.[DECISION_COFF]
 ),
 
