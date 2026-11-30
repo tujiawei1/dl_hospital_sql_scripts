@@ -26,6 +26,7 @@
      ITEM_MED_SVC_EXEC_SCORE 并存、互不覆盖；若要以本口径替换，需要在《一次分配最终绩效金额.sql》中切换 ITEM_CODE。
 
   修改日志：
+  2026-11-30 15:20:00 | 修复 | 唯一键冲突：fact_raw 按执行人员代码分组（姓名取标签）、agg 剔除未匹配人员（UNKNOWN/未匹配）。
   2026-11-30 14:50:00 | 新建 | 按执行人员归集执行积分（单元由 cte_staff_post 决定），ITEM_CODE=ITEM_MED_SVC_EXEC_SCORE_BY_STAFF。
   =============================================================================== */
 
@@ -45,7 +46,7 @@ fact_raw AS (
         a.[项目代码]                                        AS PROJ_CODE,
         a.[项目名称]                                        AS PROJ_NAME,
         a.[执行人员代码]                                    AS EXEC_STAFF_ID,
-        a.[执行人员]                                        AS EXEC_STAFF_NAME,
+        MAX(a.[执行人员])                                   AS EXEC_STAFF_NAME,
         CAST(SUM(CAST(a.[数量] AS DECIMAL(18,8))) AS DECIMAL(18,8)) AS QTY,
         CAST(SUM(CAST(a.[金额] AS DECIMAL(18,8))) AS DECIMAL(18,8)) AS AMOUNT
     FROM dbo.[PF临时医疗服务项目26A] AS a WITH (NOLOCK)
@@ -55,8 +56,7 @@ fact_raw AS (
     GROUP BY
         a.[项目代码],
         a.[项目名称],
-        a.[执行人员代码],
-        a.[执行人员]
+        a.[执行人员代码]
 ),
 
 -- ── Import CTE: RVU 维表（剔除绩效大类 1101 / 1043，全字段直连） ──
@@ -204,6 +204,8 @@ agg AS (
         CAST(SUM(j.[QTY] * j.[RVU_VAL] * j.[EXEC_COFF]) AS DECIMAL(18,8)) AS EXEC_POINTS
     FROM joined AS j
     WHERE 1=1
+      AND j.[STAFF_CODE] <> N'UNKNOWN'
+      AND j.[UNIT_CODE] <> N'未匹配'
       AND j.[UNIT_CODE] IN {struct_codes}
     GROUP BY
         j.[UNIT_CODE],
