@@ -1,33 +1,28 @@
 /* ===============================================================================
-  Relative Path : 一次分配/医疗服务项目执行积分_按人归集.sql
-  脚本名称: 医疗服务项目执行积分_按人归集.sql
-  业务说明: 医疗服务项目执行积分——**按执行人员归集**版本（核算单元 × 执行人员 × 收费项目 粒度），
+  Relative Path : 一次分配/医疗服务项目开单积分_按人归集.sql
+  脚本名称: 医疗服务项目开单积分_按人归集.sql
+  业务说明: 医疗服务项目开单决策积分——按开单医生归集版本（核算单元 × 开单医生 × 收费项目 粒度），
             剔除绩效大类 1101(出入院服务类)、1043(门诊诊察类)。
-            与《医疗服务项目执行积分.sql》的差异：不再按 DIM_DEPT_ITEM_EXEC_RATIO 医技护临四角色拆分，
-            而是把积分整额归到【执行人员】，再由 cte_staff_post（ads_dept_post_coefficient_m 岗位系数月度明细）
-            决定该人员当期属于哪个核算单元；项目点数仍按该单元职系动态路由。
-  积分口径: 积分 = 汇总数量 × 项目点数(职系动态) × 执行系数
+            与《医疗服务项目开单积分.sql》的差异：核算单元不再取开单科室映射，
+            改由 cte_staff_post（ads_dept_post_coefficient_m 岗位系数月度明细）决定开单医生当期归属单元；
+            项目点数仍按该单元职系动态路由。
+  积分口径: 积分 = 汇总数量 × 项目点数(职系动态) × 诊疗决策系数
   数据流向: dbo.[PF临时医疗服务项目26A]
-            ──▶ dbo.[DIM_PRF_ITEM_RVU_VERSION] (维表全字段直连，取执行 RVU 与执行系数)
-            ──▶ dbo.[sjjk_ryb_2025_06_01] (执行人员代码 id -> 人员编号)
+            ──▶ dbo.[DIM_PRF_ITEM_RVU_VERSION] (维表全字段直连，取开单 RVU 与决策系数)
+            ──▶ dbo.[sjjk_ryb_2025_06_01] (开单人员代码 id -> 人员编号)
             ──▶ dbo.[MAP_MDM_STAFF] (人员编号 -> 主数据工号)
             ──▶ dbo.[ads_dept_post_coefficient_m] (工号 + 年月 -> 核算单元/岗位系数，即 cte_staff_post)
-            ──▶ dbo.[T_DEPARTMENT] (核算单元 -> 职系编码，驱动执行 RVU 动态路由)
-            ──▶ dbo.[DWD_FIN_CALC_ALLOC1_DETAIL_LOG] (落库 Target: ITEM_MED_SVC_EXEC_SCORE_BY_STAFF)
+            ──▶ dbo.[T_DEPARTMENT] (核算单元 -> 职系编码，驱动开单 RVU 动态路由)
+            ──▶ dbo.[DWD_FIN_CALC_ALLOC1_DETAIL_LOG] (落库 Target: ITEM_MED_SVC_ORDER_SCORE_BY_STAFF)
 
   ── 关键约束 ──
-  1. 【归集口径】核算单元只认 cte_staff_post：执行科室映射不参与，未匹配到岗位系数的执行人员
-     整行丢弃（口径为“只归集到有岗位系数的人所在单元”），如需保留请改为 LEFT JOIN + 兜底单元。
-  2. 【职系动态路由】核算单元 ──▶ T_DEPARTMENT.series_code：1001→护理 / 1011→临床 / 1036→医技，
-     其余与未匹配项兜底 RVU_VAL。
-  3. 【占位符】'{year}'/'{month}' 仅用于落库账期与第二区块读取；'{start_time}'/'{end_time}'
-     仅作用于事实表 [缴费时间] 窗口；{struct_codes} 为核算单元过滤集。
-  4. 【ITEM_CODE】本脚本使用 ITEM_MED_SVC_EXEC_SCORE_BY_STAFF，与按科室口径的
-     ITEM_MED_SVC_EXEC_SCORE 并存、互不覆盖；若要以本口径替换，需要在《一次分配最终绩效金额.sql》中切换 ITEM_CODE。
+  1. 核算单元只认 cte_staff_post；未匹配岗位系数的开单人员整行丢弃（STAFF_CODE='UNKNOWN'/UNIT_CODE='未匹配'）。
+  2. RVU 按单元职系动态路由：1001 护理 / 1011 临床 / 1036 医技，其余兜底 RVU_VAL。
+  3. '{year}'/'{month}' 仅用于账期与读取块；'{start_time}'/'{end_time}' 仅作用于缴费时间；{struct_codes} 为单元过滤集。
+  4. ITEM_CODE 与按科室口径的 ITEM_MED_SVC_ORDER_SCORE 并存；若替换需改《一次分配最终绩效金额.sql》。
 
   修改日志：
-  2026-11-30 15:20:00 | 修复 | 唯一键冲突：fact_raw 按执行人员代码分组（姓名取标签）、agg 剔除未匹配人员（UNKNOWN/未匹配）。
-  2026-11-30 14:50:00 | 新建 | 按执行人员归集执行积分（单元由 cte_staff_post 决定），ITEM_CODE=ITEM_MED_SVC_EXEC_SCORE_BY_STAFF。
+  2026-11-30 15:40:00 | 新建 | 按开单医生归集开单积分（单元由 cte_staff_post 决定），ITEM_CODE=ITEM_MED_SVC_ORDER_SCORE_BY_STAFF。
   =============================================================================== */
 
 -- =================================================================
@@ -36,17 +31,17 @@
 DELETE FROM [dbo].[DWD_FIN_CALC_ALLOC1_DETAIL_LOG]
 WHERE [CALC_YEAR]  = CAST('{year}'  AS INT)
   AND [CALC_MONTH] = CAST('{month}' AS INT)
-  AND [ITEM_CODE]  = N'ITEM_MED_SVC_EXEC_SCORE_BY_STAFF'
+  AND [ITEM_CODE]  = N'ITEM_MED_SVC_ORDER_SCORE_BY_STAFF'
 ;
 
 WITH
--- ── Import CTE: 事实层（按 执行人员 × 项目 预聚合，剥离执行科室） ──
+-- ── Import CTE: 事实层（按 开单医生 × 项目 预聚合，剥离开单科室） ──
 fact_raw AS (
     SELECT
         a.[项目代码]                                        AS PROJ_CODE,
         a.[项目名称]                                        AS PROJ_NAME,
-        a.[执行人员代码]                                    AS EXEC_STAFF_ID,
-        MAX(a.[执行人员])                                   AS EXEC_STAFF_NAME,
+        a.[开单人员代码]                                    AS ORDER_STAFF_ID,
+        MAX(a.[开单人])                                     AS ORDER_STAFF_NAME,
         CAST(SUM(CAST(a.[数量] AS DECIMAL(18,8))) AS DECIMAL(18,8)) AS QTY,
         CAST(SUM(CAST(a.[金额] AS DECIMAL(18,8))) AS DECIMAL(18,8)) AS AMOUNT
     FROM dbo.[PF临时医疗服务项目26A] AS a WITH (NOLOCK)
@@ -56,7 +51,7 @@ fact_raw AS (
     GROUP BY
         a.[项目代码],
         a.[项目名称],
-        a.[执行人员代码]
+        a.[开单人员代码]
 ),
 
 -- ── Import CTE: RVU 维表（剔除绩效大类 1101 / 1043，全字段直连） ──
@@ -71,9 +66,9 @@ dim_version_scope AS (
         b.[PROJ_NAME],
         b.[MEAS_UNIT],
         CAST(b.[RVU_VAL] AS DECIMAL(18,8))             AS RVU_VAL,
-        CAST(b.[NURSE_EXEC_RVU_VAL]  AS DECIMAL(18,8)) AS NURSE_EXEC_RVU_VAL,
-        CAST(b.[CLINIC_EXEC_RVU_VAL] AS DECIMAL(18,8)) AS CLINIC_EXEC_RVU_VAL,
-        CAST(b.[TECH_EXEC_RVU_VAL]   AS DECIMAL(18,8)) AS TECH_EXEC_RVU_VAL,
+        CAST(b.[CLINIC_ORDER_RVU_VAL] AS DECIMAL(18,8)) AS CLINIC_ORDER_RVU_VAL,
+        CAST(b.[TECH_ORDER_RVU_VAL]   AS DECIMAL(18,8)) AS TECH_ORDER_RVU_VAL,
+        CAST(b.[NURSE_ORDER_RVU_VAL]  AS DECIMAL(18,8)) AS NURSE_ORDER_RVU_VAL,
         b.[ITEM_CAT_CODE],
         b.[ITEM_CAT_NAME],
         CAST(b.[UNIT_PRICE] AS DECIMAL(18,8))          AS UNIT_PRICE,
@@ -111,7 +106,7 @@ dept_series AS (
     WHERE r.[RN] = 1
 ),
 
--- ── Import CTE: 执行人员代码(id) -> 人员编号 ──
+-- ── Import CTE: 开单人员代码(id) -> 人员编号 ──
 cte_ryb AS (
     SELECT
         r.[id]                       AS id,
@@ -131,7 +126,7 @@ cte_mdm_staff AS (
     GROUP BY s.[SRC_STAFF_CODE]
 ),
 
--- ── Import CTE: 岗位系数月度明细（决定人员当期归属核算单元） ──
+-- ── Import CTE: 岗位系数月度明细（决定开单医生当期归属核算单元） ──
 cte_staff_post AS (
     SELECT
         m.[staff_code]                              AS staff_code,
@@ -159,23 +154,23 @@ joined AS (
         d.[ITEM_CAT_CODE],
         d.[ITEM_CAT_NAME],
         CAST(CASE
-                 WHEN ds.[SERIES_CODE] = '1001' THEN ISNULL(d.[NURSE_EXEC_RVU_VAL],  d.[RVU_VAL])
-                 WHEN ds.[SERIES_CODE] = '1011' THEN ISNULL(d.[CLINIC_EXEC_RVU_VAL], d.[RVU_VAL])
-                 WHEN ds.[SERIES_CODE] = '1036' THEN ISNULL(d.[TECH_EXEC_RVU_VAL],   d.[RVU_VAL])
+                 WHEN ds.[SERIES_CODE] = '1001' THEN ISNULL(d.[NURSE_ORDER_RVU_VAL],  d.[RVU_VAL])
+                 WHEN ds.[SERIES_CODE] = '1011' THEN ISNULL(d.[CLINIC_ORDER_RVU_VAL], d.[RVU_VAL])
+                 WHEN ds.[SERIES_CODE] = '1036' THEN ISNULL(d.[TECH_ORDER_RVU_VAL],   d.[RVU_VAL])
                  ELSE d.[RVU_VAL]
              END AS DECIMAL(18,8))                     AS RVU_VAL,
-        ISNULL(d.[EXEC_COFF], CAST(1.00000000 AS DECIMAL(18,8))) AS EXEC_COFF,
+        ISNULL(d.[DECISION_COFF], CAST(1.00000000 AS DECIMAL(18,8))) AS DECISION_COFF,
         ISNULL(sp.[unit_code], N'未匹配')               AS UNIT_CODE,
         ISNULL(sp.[unit_name], N'未匹配')               AS UNIT_NAME,
         ISNULL(mdm.[staff_code], N'UNKNOWN')           AS STAFF_CODE,
-        f.[EXEC_STAFF_NAME]                            AS STAFF_NAME,
+        f.[ORDER_STAFF_NAME]                           AS STAFF_NAME,
         f.[QTY],
         f.[AMOUNT]
     FROM fact_raw AS f
     INNER JOIN dim_version_scope AS d
         ON f.[PROJ_CODE] = d.[PROJ_CODE]
     LEFT JOIN cte_ryb AS ryb
-        ON f.[EXEC_STAFF_ID] = ryb.[id]
+        ON f.[ORDER_STAFF_ID] = ryb.[id]
     LEFT JOIN cte_mdm_staff AS mdm
         ON ryb.[src_staff_code] = mdm.[src_staff_code]
     LEFT JOIN cte_staff_post AS sp
@@ -186,7 +181,7 @@ joined AS (
         ON ISNULL(sp.[unit_code], N'未匹配') = ds.[UNIT_CODE]
 ),
 
--- ── Logical CTE: 核算单元 × 执行人员 × 项目 聚合 ──
+-- ── Logical CTE: 核算单元 × 开单医生 × 项目 聚合 ──
 agg AS (
     SELECT
         j.[UNIT_CODE],
@@ -198,10 +193,10 @@ agg AS (
         j.[ITEM_CAT_CODE],
         j.[ITEM_CAT_NAME],
         j.[RVU_VAL],
-        j.[EXEC_COFF],
+        j.[DECISION_COFF],
         CAST(SUM(j.[QTY])    AS DECIMAL(18,8)) AS TOTAL_QTY,
         CAST(SUM(j.[AMOUNT]) AS DECIMAL(18,8)) AS TOTAL_AMOUNT,
-        CAST(SUM(j.[QTY] * j.[RVU_VAL] * j.[EXEC_COFF]) AS DECIMAL(18,8)) AS EXEC_POINTS
+        CAST(SUM(j.[QTY] * j.[RVU_VAL] * j.[DECISION_COFF]) AS DECIMAL(18,8)) AS DECISION_SCORE
     FROM joined AS j
     WHERE 1=1
       AND j.[STAFF_CODE] <> N'UNKNOWN'
@@ -217,7 +212,7 @@ agg AS (
         j.[ITEM_CAT_CODE],
         j.[ITEM_CAT_NAME],
         j.[RVU_VAL],
-        j.[EXEC_COFF]
+        j.[DECISION_COFF]
 ),
 
 -- ── Final CTE: 出口契约（含审计文本） ──
@@ -234,15 +229,15 @@ final AS (
         a.[ITEM_CAT_CODE],
         a.[ITEM_CAT_NAME],
         a.[RVU_VAL],
-        a.[EXEC_COFF],
+        a.[DECISION_COFF],
         a.[TOTAL_QTY],
         a.[TOTAL_AMOUNT],
-        a.[EXEC_POINTS],
-        '医疗服务执行积分（按人归集） | 执行人员项目执行积分 = 汇总数量 × 单项执行RVU点数 × 执行系数 | '
+        a.[DECISION_SCORE],
+        '医疗服务开单积分（按人归集） | 开单医生项目开单积分 = 汇总数量 × 单项RVU点数 × 诊疗决策系数 | '
             + CAST(a.[TOTAL_QTY] AS VARCHAR(50)) + ' × '
             + CAST(a.[RVU_VAL] AS VARCHAR(50)) + ' × '
-            + CAST(a.[EXEC_COFF] AS VARCHAR(50)) + ' = '
-            + CAST(a.[EXEC_POINTS] AS VARCHAR(50)) AS CALC_PROCESS_TEXT
+            + CAST(a.[DECISION_COFF] AS VARCHAR(50)) + ' = '
+            + CAST(a.[DECISION_SCORE] AS VARCHAR(50)) AS CALC_PROCESS_TEXT
     FROM agg AS a
 )
 
@@ -255,9 +250,9 @@ INSERT INTO [dbo].[DWD_FIN_CALC_ALLOC1_DETAIL_LOG] (
 SELECT
     CAST(f.[CALC_YEAR]  AS INT)                 AS [CALC_YEAR],
     CAST(f.[CALC_MONTH] AS INT)                 AS [CALC_MONTH],
-    N'ITEM_MED_SVC_EXEC_SCORE_BY_STAFF'         AS [ITEM_CODE],
-    N'医疗服务项目执行积分（按人归集）'            AS [ITEM_NAME],
-    N'医疗服务项目执行积分_按人归集.sql'           AS [SCRIPT_NAME],
+    N'ITEM_MED_SVC_ORDER_SCORE_BY_STAFF'        AS [ITEM_CODE],
+    N'医疗服务项目开单积分（按人归集）'            AS [ITEM_NAME],
+    N'医疗服务项目开单积分_按人归集.sql'           AS [SCRIPT_NAME],
     f.[UNIT_CODE]                               AS [UNIT_CODE],
     f.[UNIT_NAME]                               AS [UNIT_NAME],
     f.[STAFF_CODE]                              AS [STAFF_CODE],
@@ -267,10 +262,10 @@ SELECT
     f.[ITEM_CAT_CODE]                           AS [ITEM_CAT_CODE],
     f.[ITEM_CAT_NAME]                           AS [ITEM_CAT_NAME],
     CAST(f.[RVU_VAL] AS DECIMAL(18,8))          AS [RVU_VAL],
-    N'执行人员'                                 AS [EXEC_ROLE],
+    N'开单人员'                                 AS [EXEC_ROLE],
     N'SCORE'                                    AS [FINAL_VALUE_TYPE],
-    CAST(f.[EXEC_POINTS] AS DECIMAL(18,8))      AS [FINAL_VALUE],
-    CAST(f.[TOTAL_QTY]   AS DECIMAL(18,8))      AS [TOTAL_QTY],
+    CAST(f.[DECISION_SCORE] AS DECIMAL(18,8))   AS [FINAL_VALUE],
+    CAST(f.[TOTAL_QTY]      AS DECIMAL(18,8))   AS [TOTAL_QTY],
     f.[CALC_PROCESS_TEXT]                       AS [CALC_PROCESS_TEXT],
     (
         SELECT
@@ -278,17 +273,17 @@ SELECT
             CAST(f.[CALC_MONTH] AS VARCHAR(10))        AS [核算月份],
             f.[UNIT_CODE]                              AS [核算单元编码],
             f.[UNIT_NAME]                              AS [核算单元名称],
-            f.[STAFF_CODE]                             AS [执行人工号],
-            f.[STAFF_NAME]                             AS [执行人员],
+            f.[STAFF_CODE]                             AS [开单人工号],
+            f.[STAFF_NAME]                             AS [开单医生],
             f.[PROJ_CODE]                              AS [项目代码],
             f.[PROJ_NAME]                              AS [项目名称],
             f.[ITEM_CAT_CODE]                          AS [绩效核算大类代码],
             f.[ITEM_CAT_NAME]                          AS [绩效核算大类名称],
-            CAST(f.[RVU_VAL]     AS DECIMAL(18,8))     AS [单项RVU点数],
-            CAST(f.[EXEC_COFF]   AS DECIMAL(18,8))     AS [执行系数],
-            CAST(f.[TOTAL_QTY]   AS DECIMAL(18,8))     AS [汇总数量],
-            CAST(f.[TOTAL_AMOUNT] AS DECIMAL(18,8))    AS [汇总金额],
-            CAST(f.[EXEC_POINTS] AS DECIMAL(18,8))     AS [最终执行积分],
+            CAST(f.[RVU_VAL]       AS DECIMAL(18,8))   AS [单项RVU点数],
+            CAST(f.[DECISION_COFF] AS DECIMAL(18,8))   AS [诊疗决策系数],
+            CAST(f.[TOTAL_QTY]     AS DECIMAL(18,8))   AS [汇总数量],
+            CAST(f.[TOTAL_AMOUNT]  AS DECIMAL(18,8))   AS [汇总金额],
+            CAST(f.[DECISION_SCORE] AS DECIMAL(18,8))  AS [开单决策积分],
             f.[CALC_PROCESS_TEXT]                      AS [计算过程描述],
             JSON_QUERY((
                 SELECT
@@ -338,8 +333,8 @@ WITH CTE_DWD_READ_ALIAS AS (
         [SCRIPT_NAME]           AS [脚本名称],
         [UNIT_CODE]             AS [核算单元编码],
         [UNIT_NAME]             AS [核算单元名称],
-        [STAFF_CODE]            AS [执行人工号],
-        [STAFF_NAME]            AS [执行人员],
+        [STAFF_CODE]            AS [开单人工号],
+        [STAFF_NAME]            AS [开单医生],
         [PROJ_CODE]             AS [项目代码],
         [PROJ_NAME]             AS [项目名称],
         [ITEM_CAT_CODE]         AS [绩效核算大类代码],
@@ -353,7 +348,7 @@ WITH CTE_DWD_READ_ALIAS AS (
     FROM [dbo].[DWD_FIN_CALC_ALLOC1_DETAIL_LOG]
     WHERE [CALC_YEAR]  = CAST('{year}'  AS INT)
       AND [CALC_MONTH] = CAST('{month}' AS INT)
-      AND [ITEM_CODE]  = N'ITEM_MED_SVC_EXEC_SCORE_BY_STAFF'
+      AND [ITEM_CODE]  = N'ITEM_MED_SVC_ORDER_SCORE_BY_STAFF'
       AND [UNIT_CODE] IN {struct_codes}
 )
 
