@@ -139,6 +139,25 @@ dept_series AS (
     WHERE r.[RN] = 1
 ),
 
+-- ── Import CTE: 核算单元名称主数据（CODE 唯一，统一名称来源） ──
+unit_master AS (
+    SELECT
+        LTRIM(RTRIM(CAST(d.[CODE] AS NVARCHAR(100)))) AS UNIT_CODE,
+        MAX(d.[NAME])                                 AS UNIT_NAME
+    FROM dbo.[T_DEPARTMENT] AS d WITH (NOLOCK)
+    WHERE d.[CODE] IS NOT NULL
+    GROUP BY LTRIM(RTRIM(CAST(d.[CODE] AS NVARCHAR(100))))
+),
+
+-- ── Import CTE: 开单医生姓名（按代码取其一，防止同一人多种写法） ──
+cte_staff_name AS (
+    SELECT
+        f.[ORDER_STAFF_ID],
+        MAX(f.[ORDER_STAFF_NAME]) AS STAFF_NAME
+    FROM fact_raw AS f
+    GROUP BY f.[ORDER_STAFF_ID]
+),
+
 -- ── Import CTE: 开单人员代码(id) -> 人员编号 ──
 cte_ryb AS (
     SELECT
@@ -183,7 +202,7 @@ cte_staff_post AS (
 joined AS (
     SELECT
         f.[PROJ_CODE],
-        f.[PROJ_NAME],
+        d.[PROJ_NAME]                                  AS PROJ_NAME,
         d.[ITEM_CAT_CODE],
         d.[ITEM_CAT_NAME],
         -- RVU 固定按【开单科室映射单元】职系路由，保证与按科室口径逐行积分一致
@@ -196,9 +215,9 @@ joined AS (
         ISNULL(d.[DECISION_COFF], CAST(1.00000000 AS DECIMAL(18,8))) AS DECISION_COFF,
         -- 归集单元：岗位系数优先，缺失回退开单科室映射单元（不丢行）
         ISNULL(sp.[unit_code], ISNULL(ou.[UNIT_CODE], N'UNKNOWN'))      AS UNIT_CODE,
-        ISNULL(sp.[unit_name], ISNULL(ou.[UNIT_NAME], N'未映射核算单元')) AS UNIT_NAME,
+        ISNULL(um.[UNIT_NAME], ISNULL(ou.[UNIT_NAME], N'未映射核算单元')) AS UNIT_NAME,
         ISNULL(mdm.[staff_code], N'UNKNOWN')           AS STAFF_CODE,
-        f.[ORDER_STAFF_NAME]                           AS STAFF_NAME,
+        ISNULL(sn.[STAFF_NAME], f.[ORDER_STAFF_NAME])  AS STAFF_NAME,
         f.[QTY],
         f.[AMOUNT]
     FROM fact_raw AS f
@@ -214,6 +233,10 @@ joined AS (
        AND sp.[month] = CAST('{month}' AS INT)
     LEFT JOIN order_unit AS ou
         ON f.[ORDER_DEPT_ID] = ou.[DEPT_ID]
+    LEFT JOIN cte_staff_name AS sn
+        ON f.[ORDER_STAFF_ID] = sn.[ORDER_STAFF_ID]
+    LEFT JOIN unit_master AS um
+        ON ISNULL(sp.[unit_code], ISNULL(ou.[UNIT_CODE], N'UNKNOWN')) = um.[UNIT_CODE]
     -- 职系取值基准 = 开单科室映射单元（与按科室口径一致）
     LEFT JOIN dept_series AS ds
         ON ISNULL(ou.[UNIT_CODE], N'UNKNOWN') = ds.[UNIT_CODE]
