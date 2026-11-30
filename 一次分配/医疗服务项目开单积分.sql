@@ -49,6 +49,8 @@
      final/INSERT 落库 [STAFF_CODE]/[STAFF_NAME]；CALC_DETAIL_JSON 增补 [开单人工号]/[开单医生] 两节点。
      业务逻辑、RVU 动态路由、决策系数、剔除大类、时间窗、幂等 DELETE 与第二区块 struct_code/struct_name/result_value 契约【零改动】；
      因结果按人拆分后由读取块 SUM 汇总，**同一期间的汇总值不变**，仅行数按开单医生数膨胀（2026-09 实测 1,402 → 按人 6,746 行）。
+  2026-11-30 13:05:00 | 接口读取 | CTE_DWD_READ_ALIAS 补投影 [STAFF_CODE] AS [开单人工号]、[STAFF_NAME] AS [开单医生]（置于 [核算单元名称] 之后）；
+     第二区块外层 struct_code/struct_name/result_value 契约与 GROUP BY 零改动，仅明细读取多两列。
   2026-11-01 20:48:00 | 接口读取 | CTE_DWD_READ_ALIAS 补投影 [TOTAL_QTY] AS [汇总数量]（置于 [FINAL_VALUE] 之后），与医疗服务项目执行积分.sql 读取块对齐；第一区块落库、外层 struct_code/struct_name/result_value 契约与 GROUP BY 零改动。
   2026-10-05 00:00:00 | 职系动态路由 | 开单 RVU 由项目级单值升级为按核算单元职系动态路由：新增 dept_series_rank/dept_series 两层 CTE（UNIT_CODE=T_DEPARTMENT.[CODE]，按 DELETE_FLAG ASC → ID DESC 取 RN=1 保 1:1，严禁裸过滤行扩散）；dim_version_scope 增补 CLINIC_ORDER_RVU_VAL / TECH_ORDER_RVU_VAL / NURSE_ORDER_RVU_VAL 三列投影（DECIMAL(18,8) 对齐全局精度）；joined 增 LEFT JOIN dept_series 并以 CASE 路由 1001/1011/1036 三职系、其余兜底 RVU_VAL；根治 agg_coff_collapse 将 RVU_VAL 以 MAX() 折叠为项目级单值导致路由失效的隐患，移除其 RVU_VAL/DECISION_COFF 折叠列并改由 agg 直取 joined 单元级 [RVU_VAL]，agg GROUP BY / 投影源同步切换为 j.[RVU_VAL]；落库列、JSON 过程仓 14 节点、双区块 Envelope 与全部占位符零改动。
   2026-09-30 00:00:00 | 时间维度变更 | 依据2026-09-30需求变更，取消按来源分流，门诊与非门诊统一下沉至 a.[缴费时间] 闭区间筛选。
@@ -417,6 +419,8 @@ WITH CTE_DWD_READ_ALIAS AS (
         [SCRIPT_NAME]           AS [脚本名称],
         [UNIT_CODE]             AS [核算单元编码],
         [UNIT_NAME]             AS [核算单元名称],
+        [STAFF_CODE]            AS [开单人工号],
+        [STAFF_NAME]            AS [开单医生],
         [PROJ_CODE]             AS [项目代码],
         [PROJ_NAME]             AS [项目名称],
         [ITEM_CAT_CODE]         AS [绩效核算大类代码],
