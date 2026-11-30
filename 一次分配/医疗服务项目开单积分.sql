@@ -1,7 +1,7 @@
 /* ===============================================================================
   Relative Path : 一次分配/医疗服务项目开单积分.sql
   脚本名称: 医疗服务项目开单积分.sql
-  业务说明: 医疗服务项目开单决策积分汇总（按 核算单元 × 项目 粒度）
+  业务说明: 医疗服务项目开单决策积分汇总（按 核算单元 × 开单医生 × 项目 粒度）
             积分 = SUM(数量) × RVU_VAL(单项绩效点数) × DECISION_COFF(诊疗决策系数)
             剔除绩效大类: 1101(出入院服务类)、1043(门诊诊察类)
   数据流向: dbo.[PF临时医疗服务项目26A] (事实层)
@@ -44,6 +44,11 @@
      joined 的单元级 [RVU_VAL]，否则动态路由被静默压平为项目级常态。
 
   修改日志：
+  【重大更改】2026-11-30 12:45:00 | 粒度下沉到人 | 落库粒度由「核算单元 × 项目」细化为「核算单元 × 开单医生 × 项目」：
+     fact_raw 增补 [开单人员代码]/[开单人]（空值分别兜底 UNKNOWN/未知开单医生）；joined 透传；agg GROUP BY 追加 STAFF_CODE/STAFF_NAME；
+     final/INSERT 落库 [STAFF_CODE]/[STAFF_NAME]；CALC_DETAIL_JSON 增补 [开单人工号]/[开单医生] 两节点。
+     业务逻辑、RVU 动态路由、决策系数、剔除大类、时间窗、幂等 DELETE 与第二区块 struct_code/struct_name/result_value 契约【零改动】；
+     因结果按人拆分后由读取块 SUM 汇总，**同一期间的汇总值不变**，仅行数按开单医生数膨胀（2026-09 实测 1,402 → 按人 6,746 行）。
   2026-11-01 20:48:00 | 接口读取 | CTE_DWD_READ_ALIAS 补投影 [TOTAL_QTY] AS [汇总数量]（置于 [FINAL_VALUE] 之后），与医疗服务项目执行积分.sql 读取块对齐；第一区块落库、外层 struct_code/struct_name/result_value 契约与 GROUP BY 零改动。
   2026-10-05 00:00:00 | 职系动态路由 | 开单 RVU 由项目级单值升级为按核算单元职系动态路由：新增 dept_series_rank/dept_series 两层 CTE（UNIT_CODE=T_DEPARTMENT.[CODE]，按 DELETE_FLAG ASC → ID DESC 取 RN=1 保 1:1，严禁裸过滤行扩散）；dim_version_scope 增补 CLINIC_ORDER_RVU_VAL / TECH_ORDER_RVU_VAL / NURSE_ORDER_RVU_VAL 三列投影（DECIMAL(18,8) 对齐全局精度）；joined 增 LEFT JOIN dept_series 并以 CASE 路由 1001/1011/1036 三职系、其余兜底 RVU_VAL；根治 agg_coff_collapse 将 RVU_VAL 以 MAX() 折叠为项目级单值导致路由失效的隐患，移除其 RVU_VAL/DECISION_COFF 折叠列并改由 agg 直取 joined 单元级 [RVU_VAL]，agg GROUP BY / 投影源同步切换为 j.[RVU_VAL]；落库列、JSON 过程仓 14 节点、双区块 Envelope 与全部占位符零改动。
   2026-09-30 00:00:00 | 时间维度变更 | 依据2026-09-30需求变更，取消按来源分流，门诊与非门诊统一下沉至 a.[缴费时间] 闭区间筛选。
@@ -76,14 +81,15 @@
   落库契约   : 第一区块写入 dbo.DWD_FIN_CALC_ALLOC1_DETAIL_LOG（一次分配专用物理表）
                列化核对列: FINAL_VALUE(开单决策积分) + TOTAL_QTY(汇总工作量)
                JSON 过程仓: CALC_DETAIL_JSON 全量 14 节点（账期/单元/项目/大类/因子/过程描述/RVU配置快照）
-  粒度定义   : 核算单元编码(HPS_DEPT_CODE) × 核算单元名称(HPS_DEPT_NAME) × 项目代码(PROJ_CODE)
+  粒度定义   : 核算单元编码(HPS_DEPT_CODE) × 核算单元名称(HPS_DEPT_NAME) × 开单医生(STAFF_CODE/STAFF_NAME) × 项目代码(PROJ_CODE)
+               开单医生维度为 2026-11-30 重大更改新增：同一单元同一项目按开单医生拆行，读取块 SUM 后汇总值不变
                原始开单科室（DEPT_CODE/DEPT_NAME）与映射快照仅作为关联核算单元的中间桥梁，汇总层全量剥离
   =============================================================================== */
 
 -- =================================================================
 -- 第一区块：数据生成与持久化（数据生成时忽略 / 查询明细时跳过）
--- 落库目标：dbo.DWD_FIN_CALC_ALLOC1_DETAIL_LOG（一次分配 · 核算单元 × 项目 粒度专用物理表）
--- 唯一键对齐：(CALC_YEAR, CALC_MONTH, ITEM_CODE, UNIT_CODE, PROJ_CODE)
+-- 落库目标：dbo.DWD_FIN_CALC_ALLOC1_DETAIL_LOG（一次分配 · 核算单元 × 开单医生 × 项目 粒度专用物理表）
+-- 唯一键对齐：(CALC_YEAR, CALC_MONTH, ITEM_CODE, UNIT_CODE, PROJ_CODE, EXEC_ROLE, STAFF_CODE, DAY_TYPE_CODE)
 -- =================================================================
 ~
 -- 1. 幂等清理历史数据（清场范围 = ITEM_CODE + UNIT_CODE，已完全覆盖 UQ 前 4 列，重跑零脏数据）
@@ -114,6 +120,9 @@ fact_raw AS (
         a.[项目名称]                                   AS PROJ_NAME,
         a.[开单科室代码]                               AS DEPT_ID,
         a.[开单科室]                                   AS DEPT_NAME,
+        -- 开单医生维度（2026-11-30 重大更改：粒度下沉到人）
+        ISNULL(NULLIF(LTRIM(RTRIM(a.[开单人员代码])), ''), 'UNKNOWN') AS STAFF_CODE,
+        ISNULL(NULLIF(LTRIM(RTRIM(a.[开单人])), ''), '未知开单医生')  AS STAFF_NAME,
         -- HIS 科室编码：字典层原值直连，作为拉链维表关联键
         b.[HIS_DEPT_CODE],
         a.[开单时间]                                   AS ORDER_TIME,
@@ -210,6 +219,8 @@ joined AS (
         f.[PROJ_NAME],
         ISNULL(m.[HPS_DEPT_CODE], 'UNKNOWN')            AS UNIT_CODE,
         ISNULL(m.[HPS_DEPT_NAME], '未映射核算单元')      AS UNIT_NAME,
+        f.[STAFF_CODE],
+        f.[STAFF_NAME],
         d.[ITEM_CAT_CODE],
         d.[ITEM_CAT_NAME],
         CASE
@@ -260,6 +271,8 @@ agg AS (
         CAST('{month}' AS VARCHAR(10)) AS CALC_MONTH,
         j.[UNIT_CODE],
         j.[UNIT_NAME],
+        j.[STAFF_CODE],
+        j.[STAFF_NAME],
         j.[PROJ_CODE],
         c.[PROJ_NAME],
         c.[ITEM_CAT_CODE],
@@ -274,6 +287,8 @@ agg AS (
     GROUP BY
         j.[UNIT_CODE],
         j.[UNIT_NAME],
+        j.[STAFF_CODE],
+        j.[STAFF_NAME],
         j.[PROJ_CODE],
         c.[PROJ_NAME],
         c.[ITEM_CAT_CODE],
@@ -289,6 +304,8 @@ final AS (
         a.[CALC_MONTH],
         a.[UNIT_CODE],
         a.[UNIT_NAME],
+        a.[STAFF_CODE],
+        a.[STAFF_NAME],
         a.[PROJ_CODE],
         a.[PROJ_NAME],
         a.[ITEM_CAT_CODE],
@@ -311,7 +328,7 @@ final AS (
 
 INSERT INTO [dbo].[DWD_FIN_CALC_ALLOC1_DETAIL_LOG] (
     [CALC_YEAR], [CALC_MONTH], [ITEM_CODE], [ITEM_NAME], [SCRIPT_NAME],
-    [UNIT_CODE], [UNIT_NAME], [PROJ_CODE], [PROJ_NAME], [ITEM_CAT_CODE], [ITEM_CAT_NAME], [RVU_VAL],
+    [UNIT_CODE], [UNIT_NAME], [STAFF_CODE], [STAFF_NAME], [PROJ_CODE], [PROJ_NAME], [ITEM_CAT_CODE], [ITEM_CAT_NAME], [RVU_VAL],
     [FINAL_VALUE_TYPE], [FINAL_VALUE], [TOTAL_QTY], [CALC_PROCESS_TEXT], [CALC_DETAIL_JSON], [CREATE_TIME]
 )
 SELECT
@@ -322,6 +339,8 @@ SELECT
     N'医疗服务项目开单积分.sql'                 AS [SCRIPT_NAME],
     f.[UNIT_CODE]                               AS [UNIT_CODE],
     f.[UNIT_NAME]                               AS [UNIT_NAME],
+    f.[STAFF_CODE]                              AS [STAFF_CODE],
+    f.[STAFF_NAME]                              AS [STAFF_NAME],
     f.[PROJ_CODE]                               AS [PROJ_CODE],
     f.[PROJ_NAME]                               AS [PROJ_NAME],
     f.[ITEM_CAT_CODE]                           AS [ITEM_CAT_CODE],
@@ -337,6 +356,8 @@ SELECT
             CAST(f.[CALC_MONTH] AS VARCHAR(10))        AS [核算月份],
             f.[UNIT_CODE]                              AS [核算单元编码],
             f.[UNIT_NAME]                              AS [核算单元名称],
+            f.[STAFF_CODE]                             AS [开单人工号],
+            f.[STAFF_NAME]                             AS [开单医生],
             f.[PROJ_CODE]                              AS [项目代码],
             f.[PROJ_NAME]                              AS [项目名称],
             f.[ITEM_CAT_CODE]                          AS [绩效核算大类代码],
