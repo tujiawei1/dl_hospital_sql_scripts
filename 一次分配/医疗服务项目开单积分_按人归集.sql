@@ -3,10 +3,10 @@
   脚本名称: 医疗服务项目开单积分_按人归集.sql
   业务说明: 医疗服务项目开单决策积分——按开单医生归集版本（核算单元 × 开单医生 × 收费项目 粒度），
             剔除绩效大类 1101(出入院服务类)、1043(门诊诊察类)。
-            与《医疗服务项目开单积分.sql》的差异：核算单元不再取开单科室映射，
-            改由 cte_staff_post（ads_dept_post_coefficient_m 岗位系数月度明细）决定开单医生当期归属单元；
-            项目点数仍按该单元职系动态路由。
-  积分口径: 积分 = 汇总数量 × 项目点数(职系动态) × 诊疗决策系数
+            与《医疗服务项目开单积分.sql》的差异：**只改归集单元**，不改逐行积分。
+            归集单元 = 人员岗位系数单元（cte_staff_post），匹配不到时回退开单科室映射单元；
+            为保证与按科室口径【总额完全一致】，项目点数(RVU)仍按【开单科室映射单元】职系动态路由。
+  积分口径: 积分 = 汇总数量 × 项目点数(按开单科室单元职系动态) × 诊疗决策系数（与按科室口径逐行一致）
   数据流向: dbo.[PF临时医疗服务项目26A]
             ──▶ dbo.[DIM_PRF_ITEM_RVU_VERSION] (维表全字段直连，取开单 RVU 与决策系数)
             ──▶ dbo.[sjjk_ryb_2025_06_01] (开单人员代码 id -> 人员编号)
@@ -16,12 +16,13 @@
             ──▶ dbo.[DWD_FIN_CALC_ALLOC1_DETAIL_LOG] (落库 Target: ITEM_MED_SVC_ORDER_SCORE_BY_STAFF)
 
   ── 关键约束 ──
-  1. 核算单元只认 cte_staff_post；未匹配岗位系数的开单人员整行丢弃（STAFF_CODE='UNKNOWN'/UNIT_CODE='未匹配'）。
+  1. 归集单元优先取 cte_staff_post；未匹配岗位系数时**回退开单科室映射单元**（不再丢行）→ 两版本总额相等。
   2. RVU 按单元职系动态路由：1001 护理 / 1011 临床 / 1036 医技，其余兜底 RVU_VAL。
   3. '{year}'/'{month}' 仅用于账期与读取块；'{start_time}'/'{end_time}' 仅作用于缴费时间；{struct_codes} 为单元过滤集。
   4. ITEM_CODE 与按科室口径的 ITEM_MED_SVC_ORDER_SCORE 并存；若替换需改《一次分配最终绩效金额.sql》。
 
   修改日志：
+  2026-11-30 15:55:00 | 口径对齐 | RVU 改按开单科室单元职系计算（逐行积分不变）；归集单元优先岗位系数、未匹配回退开单科室单元。
   2026-11-30 15:40:00 | 新建 | 按开单医生归集开单积分（单元由 cte_staff_post 决定），ITEM_CODE=ITEM_MED_SVC_ORDER_SCORE_BY_STAFF。
   =============================================================================== */
 
@@ -40,6 +41,7 @@ fact_raw AS (
     SELECT
         a.[项目代码]                                        AS PROJ_CODE,
         a.[项目名称]                                        AS PROJ_NAME,
+        a.[开单科室代码]                                    AS ORDER_DEPT_ID,
         a.[开单人员代码]                                    AS ORDER_STAFF_ID,
         MAX(a.[开单人])                                     AS ORDER_STAFF_NAME,
         CAST(SUM(CAST(a.[数量] AS DECIMAL(18,8))) AS DECIMAL(18,8)) AS QTY,
@@ -51,6 +53,7 @@ fact_raw AS (
     GROUP BY
         a.[项目代码],
         a.[项目名称],
+        a.[开单科室代码],
         a.[开单人员代码]
 ),
 
@@ -86,6 +89,36 @@ dim_version_scope AS (
     FROM dbo.[DIM_PRF_ITEM_RVU_VERSION] AS b WITH (NOLOCK)
     WHERE b.[PROJ_CODE] IS NOT NULL
       AND b.[ITEM_CAT_CODE] NOT IN ('1101', '1043')
+),
+
+-- ── Import CTE: 部门字典桥接（开单科室代码 id -> HIS 编码） ──
+dept_dict AS (
+    SELECT b.[id] AS DEPT_ID, b.[编码] AS DEPT_CODE
+    FROM dbo.[sjjk_bmb_2025_06_01] AS b WITH (NOLOCK)
+),
+
+-- ── Import CTE: 开单科室 -> 核算单元（回退单元 & RVU 路由基准，按账期窗口取最新一条） ──
+order_unit_rank AS (
+    SELECT
+        d.[DEPT_ID]                       AS DEPT_ID,
+        m.[HPS_DEPT_CODE]                 AS UNIT_CODE,
+        m.[HPS_DEPT_NAME]                 AS UNIT_NAME,
+        ROW_NUMBER() OVER (
+            PARTITION BY d.[DEPT_ID]
+            ORDER BY m.[ID] DESC
+        )                                 AS RN
+    FROM dept_dict AS d
+    INNER JOIN dbo.[sjjk_DEPT_UNIT_MAPPING_2025_11_27] AS m WITH (NOLOCK)
+        ON m.[HIS_DEPT_CODE] = d.[DEPT_CODE]
+       AND m.[PERFORM_PERSON_TYPE_CODE] IN ('1001', '1021', '1005')
+    WHERE 1=1
+      AND CAST('{start_time}' AS DATETIME) >= m.[START_DATE]
+      AND (m.[END_DATE] IS NULL OR CAST('{end_time}' AS DATETIME) <= m.[END_DATE])
+),
+order_unit AS (
+    SELECT r.[DEPT_ID], r.[UNIT_CODE], r.[UNIT_NAME]
+    FROM order_unit_rank AS r
+    WHERE r.[RN] = 1
 ),
 
 -- ── Import CTE: 核算单元职系（动态路由用，1:1 收敛） ──
@@ -153,6 +186,7 @@ joined AS (
         f.[PROJ_NAME],
         d.[ITEM_CAT_CODE],
         d.[ITEM_CAT_NAME],
+        -- RVU 固定按【开单科室映射单元】职系路由，保证与按科室口径逐行积分一致
         CAST(CASE
                  WHEN ds.[SERIES_CODE] = '1001' THEN ISNULL(d.[NURSE_ORDER_RVU_VAL],  d.[RVU_VAL])
                  WHEN ds.[SERIES_CODE] = '1011' THEN ISNULL(d.[CLINIC_ORDER_RVU_VAL], d.[RVU_VAL])
@@ -160,8 +194,9 @@ joined AS (
                  ELSE d.[RVU_VAL]
              END AS DECIMAL(18,8))                     AS RVU_VAL,
         ISNULL(d.[DECISION_COFF], CAST(1.00000000 AS DECIMAL(18,8))) AS DECISION_COFF,
-        ISNULL(sp.[unit_code], N'未匹配')               AS UNIT_CODE,
-        ISNULL(sp.[unit_name], N'未匹配')               AS UNIT_NAME,
+        -- 归集单元：岗位系数优先，缺失回退开单科室映射单元（不丢行）
+        ISNULL(sp.[unit_code], ISNULL(ou.[UNIT_CODE], N'UNKNOWN'))      AS UNIT_CODE,
+        ISNULL(sp.[unit_name], ISNULL(ou.[UNIT_NAME], N'未映射核算单元')) AS UNIT_NAME,
         ISNULL(mdm.[staff_code], N'UNKNOWN')           AS STAFF_CODE,
         f.[ORDER_STAFF_NAME]                           AS STAFF_NAME,
         f.[QTY],
@@ -177,8 +212,11 @@ joined AS (
         ON mdm.[staff_code] = sp.[staff_code]
        AND sp.[year]  = CAST('{year}'  AS INT)
        AND sp.[month] = CAST('{month}' AS INT)
+    LEFT JOIN order_unit AS ou
+        ON f.[ORDER_DEPT_ID] = ou.[DEPT_ID]
+    -- 职系取值基准 = 开单科室映射单元（与按科室口径一致）
     LEFT JOIN dept_series AS ds
-        ON ISNULL(sp.[unit_code], N'未匹配') = ds.[UNIT_CODE]
+        ON ISNULL(ou.[UNIT_CODE], N'UNKNOWN') = ds.[UNIT_CODE]
 ),
 
 -- ── Logical CTE: 核算单元 × 开单医生 × 项目 聚合 ──
@@ -199,8 +237,6 @@ agg AS (
         CAST(SUM(j.[QTY] * j.[RVU_VAL] * j.[DECISION_COFF]) AS DECIMAL(18,8)) AS DECISION_SCORE
     FROM joined AS j
     WHERE 1=1
-      AND j.[STAFF_CODE] <> N'UNKNOWN'
-      AND j.[UNIT_CODE] <> N'未匹配'
       AND j.[UNIT_CODE] IN {struct_codes}
     GROUP BY
         j.[UNIT_CODE],
