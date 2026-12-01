@@ -1,3 +1,13 @@
+## [2026-12-01 16:35:00] 修复：唯一键迁移脚本误用 DROP INDEX
+
+- **现象**：`不允许对索引 ... 显式地使用 DROP INDEX。该索引正用于 UNIQUE KEY 约束的强制执行 (3723)`。
+- **根因**：`UQ_DWD_FIN_CALC_ALLOC1_DETAIL_LOG_BIZ` 是 **UNIQUE 约束**（`CONSTRAINT ... UNIQUE`），
+  不是裸索引，`DROP INDEX` 不允许；必须 `ALTER TABLE ... DROP CONSTRAINT`。
+- **修复**：迁移脚本第 4 节改为 `DROP CONSTRAINT` + `ADD CONSTRAINT ... UNIQUE NONCLUSTERED`（含 SOURCE_TYPE），
+  幂等判断改为查 `sys.key_constraints`；回滚段同步修正。
+- **本地验证**：执行通过；唯一键现为 9 维（含 SOURCE_TYPE）；数据行数 76,671 = 备份行数；
+  回填结果：门诊 13,376 行、NULL 63,295 行。
+
 ## [2026-12-01 16:15:00] 核算层新增「就诊类型」维度（门诊/住院）
 
 - **决策**：客户要求核算层区分门诊/住院；该维度必须进入粒度（否则同键撞车），故扩展唯一键为 9 维。

@@ -37,31 +37,38 @@ EXEC(N'UPDATE dbo.DWD_FIN_CALC_ALLOC1_DETAIL_LOG
                            N''ITEM_OUTPATIENT_DIAG_SCORE_PED'',
                            N''ITEM_OUTPATIENT_DIAG_SCORE_NON_PED'');');
 
-/* ── 4) 唯一键重建：8 维 → 9 维（追加 SOURCE_TYPE） ── */
+/* ── 4) 唯一键重建：8 维 → 9 维（追加 SOURCE_TYPE） ──
+   注意：该唯一键是 **UNIQUE 约束（constraint）**，不能 DROP INDEX，
+        必须 ALTER TABLE ... DROP CONSTRAINT 后再 ADD CONSTRAINT。 */
 IF EXISTS (
-    SELECT 1 FROM sys.indexes
-    WHERE object_id = OBJECT_ID('dbo.DWD_FIN_CALC_ALLOC1_DETAIL_LOG')
-      AND name = 'UQ_DWD_FIN_CALC_ALLOC1_DETAIL_LOG_BIZ'
-      AND EXISTS (
-          SELECT 1 FROM sys.index_columns ic
-          JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
-          WHERE ic.object_id = sys.indexes.object_id AND ic.index_id = sys.indexes.index_id
-            AND c.name = 'SOURCE_TYPE'
-      )
+    SELECT 1
+    FROM sys.key_constraints kc
+    JOIN sys.index_columns ic
+        ON ic.object_id = kc.parent_object_id
+       AND ic.index_id = kc.unique_index_id
+    JOIN sys.columns c
+        ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+    WHERE kc.parent_object_id = OBJECT_ID('dbo.DWD_FIN_CALC_ALLOC1_DETAIL_LOG')
+      AND kc.name = 'UQ_DWD_FIN_CALC_ALLOC1_DETAIL_LOG_BIZ'
+      AND c.name = 'SOURCE_TYPE'
 )
-    PRINT N'唯一键已含 SOURCE_TYPE，跳过';
+    PRINT N'唯一约束已含 SOURCE_TYPE，跳过';
 ELSE
 BEGIN
-    IF EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID('dbo.DWD_FIN_CALC_ALLOC1_DETAIL_LOG')
-               AND name = 'UQ_DWD_FIN_CALC_ALLOC1_DETAIL_LOG_BIZ')
-        DROP INDEX [UQ_DWD_FIN_CALC_ALLOC1_DETAIL_LOG_BIZ] ON [dbo].[DWD_FIN_CALC_ALLOC1_DETAIL_LOG];
+    IF EXISTS (
+        SELECT 1 FROM sys.key_constraints
+        WHERE parent_object_id = OBJECT_ID('dbo.DWD_FIN_CALC_ALLOC1_DETAIL_LOG')
+          AND name = 'UQ_DWD_FIN_CALC_ALLOC1_DETAIL_LOG_BIZ'
+    )
+        ALTER TABLE dbo.DWD_FIN_CALC_ALLOC1_DETAIL_LOG
+            DROP CONSTRAINT [UQ_DWD_FIN_CALC_ALLOC1_DETAIL_LOG_BIZ];
 
-    CREATE UNIQUE NONCLUSTERED INDEX [UQ_DWD_FIN_CALC_ALLOC1_DETAIL_LOG_BIZ]
-        ON [dbo].[DWD_FIN_CALC_ALLOC1_DETAIL_LOG]
-           ([CALC_YEAR] ASC, [CALC_MONTH] ASC, [ITEM_CODE] ASC, [UNIT_CODE] ASC, [PROJ_CODE] ASC,
-            [EXEC_ROLE] ASC, [STAFF_CODE] ASC, [DAY_TYPE_CODE] ASC, [SOURCE_TYPE] ASC)
-        WITH (FILLFACTOR = 90);
-    PRINT N'唯一键已重建为 9 维（含 SOURCE_TYPE）';
+    ALTER TABLE dbo.DWD_FIN_CALC_ALLOC1_DETAIL_LOG
+        ADD CONSTRAINT [UQ_DWD_FIN_CALC_ALLOC1_DETAIL_LOG_BIZ]
+            UNIQUE NONCLUSTERED
+            ([CALC_YEAR] ASC, [CALC_MONTH] ASC, [ITEM_CODE] ASC, [UNIT_CODE] ASC, [PROJ_CODE] ASC,
+             [EXEC_ROLE] ASC, [STAFF_CODE] ASC, [DAY_TYPE_CODE] ASC, [SOURCE_TYPE] ASC);
+    PRINT N'唯一约束已重建为 9 维（含 SOURCE_TYPE）';
 END
 
 /* ── 5) 可选：按就诊类型检索索引（当前数据量小，默认不建） ── */
@@ -91,9 +98,9 @@ WHERE i.object_id = OBJECT_ID('dbo.DWD_FIN_CALC_ALLOC1_DETAIL_LOG')
 
 /* ===============================================================================
    回滚（仅在确需退回 8 维唯一键时执行；数据行不删除）:
-   DROP INDEX [UQ_DWD_FIN_CALC_ALLOC1_DETAIL_LOG_BIZ] ON [dbo].[DWD_FIN_CALC_ALLOC1_DETAIL_LOG];
-   CREATE UNIQUE NONCLUSTERED INDEX [UQ_DWD_FIN_CALC_ALLOC1_DETAIL_LOG_BIZ]
-       ON [dbo].[DWD_FIN_CALC_ALLOC1_DETAIL_LOG]
+   ALTER TABLE [dbo].[DWD_FIN_CALC_ALLOC1_DETAIL_LOG] DROP CONSTRAINT [UQ_DWD_FIN_CALC_ALLOC1_DETAIL_LOG_BIZ];
+   ALTER TABLE [dbo].[DWD_FIN_CALC_ALLOC1_DETAIL_LOG]
+       ADD CONSTRAINT [UQ_DWD_FIN_CALC_ALLOC1_DETAIL_LOG_BIZ] UNIQUE NONCLUSTERED
           ([CALC_YEAR],[CALC_MONTH],[ITEM_CODE],[UNIT_CODE],[PROJ_CODE],[EXEC_ROLE],[STAFF_CODE],[DAY_TYPE_CODE]);
    -- 注意：回滚前必须确认已无同一键下门诊/住院并存的数据，否则建索引会失败
    =============================================================================== */
