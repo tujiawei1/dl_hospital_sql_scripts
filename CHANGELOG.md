@@ -1,3 +1,14 @@
+## [2026-12-01 17:10:00] patches 旧命名文件统一为时间戳格式
+
+- **迁移**：`sqlserver/patches/` 中 5 个旧命名文件按 git 首次提交时间重命名：
+  - `UPDATE_DIM_DEPT_ITEM_EXEC_RATIO_HPS_MAPPING.sql` → `202609141406_update_dim_dept_item_exec_ratio_hps_mapping.sql`
+  - `PATCH_UPDATE_OUT_HOSP_ITEM_COFF.sql` → `202609221723_update_out_hosp_item_coff.sql`
+  - `PATCH_UPDATE_DEPT_ITEM_EXEC_RATIO_OUT_HOSP.sql` → `202609221727_update_dept_item_exec_ratio_out_hosp.sql`
+  - `patch_clean_ads_emp_monthly_performance_m_codes.sql` → `202610051741_clean_ads_emp_monthly_performance_m_codes.sql`
+  - `PATCH_dwd_fin_reward_punish_detail_add_origin.sql` → `202611012111_patch_dwd_fin_reward_punish_detail_add_origin.sql`
+- **现状**：`patches/` 16 个文件全部符合 `YYYYMMDDHHmm_动作_对象.sql`。
+- **注意**：历史文档中的旧路径需按新位置查找（不回改历史文档）。
+
 ## [2026-12-01 17:00:00] SQL 目录规范化：DDL 与补丁/种子分离
 
 - **规则**：`AGENTS.md` 新增《SQL 目录与命名规范》
