@@ -1,3 +1,15 @@
+## [2026-12-01 17:00:00] SQL 目录规范化：DDL 与补丁/种子分离
+
+- **规则**：`AGENTS.md` 新增《SQL 目录与命名规范》
+  - `sqlserver/` 根目录仅放建表/索引定义（无时间戳、幂等）；
+  - `sqlserver/patches/` 放一次性变更，命名 `YYYYMMDDHHmm_动作_对象.sql`（时间戳取首次提交时间）；
+  - `sqlserver/seed/` 放初始化/配置数据；`sqlserver/diag/` 放只读诊断。
+- **迁移**：
+  - 10 个补丁 → `sqlserver/patches/`；
+  - 5 个种子/配置 → `sqlserver/seed/`；
+  - `20260915_create_dim_work_calendar.sql` → `sqlserver/dim_work_calendar.sql`（结构定义去日期前缀）。
+- **影响**：历史文档/CHANGELOG 中的旧路径需按新位置查找（历史文档不回改）。
+
 ## [2026-12-01 16:35:00] 修复：唯一键迁移脚本误用 DROP INDEX
 
 - **现象**：`不允许对索引 ... 显式地使用 DROP INDEX。该索引正用于 UNIQUE KEY 约束的强制执行 (3723)`。
