@@ -3,13 +3,15 @@
 -- 分层：DWD（明细层）
 -- 业务定义：绩效一次分配（核算单元 × 项目/指标粒度）核算明细持久化日志表
 -- 架构：EAV-Hybrid（公共维度列化 + 全量 JSON 过程仓）
--- 唯一键：CALC_YEAR + CALC_MONTH + ITEM_CODE + UNIT_CODE + PROJ_CODE + EXEC_ROLE + STAFF_CODE + DAY_TYPE_CODE
+-- 唯一键：CALC_YEAR + CALC_MONTH + ITEM_CODE + UNIT_CODE + PROJ_CODE + EXEC_ROLE + STAFF_CODE + DAY_TYPE_CODE + SOURCE_TYPE
+-- SOURCE_TYPE：就诊类型（门诊/住院），NULL 表示该核算项与收费明细无关（不适用）
 -- 解耦说明：与二次分配表 DWD_FIN_CALC_DETAIL_LOG 物理解耦。
 --           本表剥离 STAFF_TYPE / POST_CODE / POST_NAME，
 --           显式承载一次分配命脉列 PROJ_CODE / PROJ_NAME / ITEM_CAT_CODE / ITEM_CAT_NAME
 --           及执行归因列 STAFF_CODE / STAFF_NAME（员工）与 DAY_TYPE_CODE / DAY_TYPE_NAME（日期类型）；
 --           原表 DWD_FIN_CALC_DETAIL_LOG 退守二次分配（核算单元 × 员工 × 岗位）粒度。
 -- 修改日志：
+-- 2026-12-01 16:00:00 | 维度扩展 | 新增 [SOURCE_TYPE] NVARCHAR(20) NULL（就诊类型：门诊/住院，NULL=不适用）；唯一键扩展为 9 维（追加 SOURCE_TYPE）。
 -- 2026-09-18 12:35:00 | 字段微调 | 新增 [RVU_VAL] DECIMAL(18,8) NULL 物理列（单项绩效点数快照列）：列位插入于 [ITEM_CAT_NAME] 之后、[EXEC_ROLE] 之前，保持「项目大类 ➔ 单项点数 ➔ 执行归因」的自然血缘流向；提升一次分配列化核对体验，避免前端与 BI 频繁解析 JSON 仓提取基础 RVU 点值；同步追加列级 MS_Description 扩展属性注释。8 维 UQ 唯一键、4 条检索索引、主键约束与其余物理列零改动。
 -- 2026-09-16 | 维度扩展 | 追加 STAFF_CODE / STAFF_NAME 与 DAY_TYPE_CODE / DAY_TYPE_NAME 维度物理列，设置默认值 NONE 并将 UQ 扩展为 8 维唯一键。
 -- 2026-09-12 22:50:00 | 字段扩展 | 新增 [TOTAL_QTY] DECIMAL(18,8) NULL 物理列（汇总工作量/数量·工分制第一性核对列）：将"工作量/工分"一等公民化，
@@ -54,6 +56,8 @@ CREATE TABLE [dbo].[DWD_FIN_CALC_ALLOC1_DETAIL_LOG] (
     [DAY_TYPE_CODE]         NVARCHAR(30)        NOT NULL
         CONSTRAINT [DF_DWD_FIN_CALC_ALLOC1_DETAIL_LOG_DAY_TYPE_CODE] DEFAULT (N'NONE'), -- 日期类型编码（工作日/节假日等，非日历粒度核算项默认 'NONE'）
     [DAY_TYPE_NAME]         NVARCHAR(50)        NULL,       -- 日期类型名称
+    -- ===== 就诊类型维度（收费类核算项专用） =====
+    [SOURCE_TYPE]           NVARCHAR(20)        NULL,       -- 就诊类型：门诊/住院；NULL=该核算项与收费明细无关（不适用）
     -- ===== 最终值与审计 =====
     [FINAL_VALUE_TYPE]      NVARCHAR(20)        NOT NULL
         CONSTRAINT [DF_DWD_FIN_CALC_ALLOC1_DETAIL_LOG_VALUE_TYPE] DEFAULT (N'SCORE'), -- 最终值口径：SCORE 积分 / AMOUNT 金额 / INDEX 指数
@@ -69,7 +73,7 @@ CREATE TABLE [dbo].[DWD_FIN_CALC_ALLOC1_DETAIL_LOG] (
     CONSTRAINT [PK_DWD_FIN_CALC_ALLOC1_DETAIL_LOG] PRIMARY KEY CLUSTERED ([ID] ASC),
     -- 一次分配业务唯一键（基于 核算单元 + 项目 + 执行角色 + 员工 + 日期类型 锁死幂等重跑与防重锚点）
     CONSTRAINT [UQ_DWD_FIN_CALC_ALLOC1_DETAIL_LOG_BIZ]
-        UNIQUE NONCLUSTERED ([CALC_YEAR] ASC, [CALC_MONTH] ASC, [ITEM_CODE] ASC, [UNIT_CODE] ASC, [PROJ_CODE] ASC, [EXEC_ROLE] ASC, [STAFF_CODE] ASC, [DAY_TYPE_CODE] ASC)
+        UNIQUE NONCLUSTERED ([CALC_YEAR] ASC, [CALC_MONTH] ASC, [ITEM_CODE] ASC, [UNIT_CODE] ASC, [PROJ_CODE] ASC, [EXEC_ROLE] ASC, [STAFF_CODE] ASC, [DAY_TYPE_CODE] ASC, [SOURCE_TYPE] ASC)
 );
 
 -- 账期 + 核算项检索索引

@@ -41,6 +41,7 @@
   {struct_codes}: 核算单元过滤集 (如 ('10001', '10002'))
 
   修改日志：
+  2026-12-01 16:10:00 | 维度扩展 | 新增就诊类型 SOURCE_TYPE（来源=门诊/住院），进入 cte_role_unpivot GROUP BY 与落库；唯一键同步扩展。
   2026-10-05 00:00:00 | 职系动态路由 | 执行 RVU 由项目级单值升级为按核算单元职系动态路由：新增 dept_series_rank/dept_series 两层 CTE（UNIT_CODE=T_DEPARTMENT.[CODE]，CODE 与 series_code 统一 LTRIM(RTRIM(CAST(... AS NVARCHAR(100)))) 清洗，按 DELETE_FLAG ASC → ID DESC 取 RN=1 保 1:1，杜绝裸过滤行扩散）；dim_version_scope 增补 NURSE_EXEC_RVU_VAL / CLINIC_EXEC_RVU_VAL / TECH_EXEC_RVU_VAL 三列投影（DECIMAL(18,8) 对齐全局精度）；cte_role_unpivot 增 LEFT JOIN dept_series 取 series_code 并定义计算列 [DYNAMIC_RVU_VAL]（1001→护理 / 1011→临床 / 1036→医技，其余与未命中兜底 RVU_VAL），[RVU_VAL] 改用 [DYNAMIC_RVU_VAL] 参与积分 SUM、EXEC_RATIO 反推与 GROUP BY；final 审计文本（中文逻辑公式段 + 数学代入段）与 CALC_DETAIL_JSON [单项RVU点数] 同步切换为动态值；落库 [RVU_VAL] 物理列投影源切至动态值；RVU 嵌套快照 [单项绩效点数] 保留维表原始基线不变；上游过滤（IS_ENABLED=1 / 绩效大类剔除 / 时间窗口）、角色展开、落库列清单、第二区块读取块与全部占位符（{year}/{month}/{start_time}/{end_time}/{struct_codes}）零改动。
   2026-09-30 00:00:00 | 时间维度变更 | 依据2026-09-30需求变更，取消按来源分流，门诊与非门诊统一下沉至 a.[缴费时间] 闭区间筛选。
   2026-09-20 15:10:00 | 角色扩展 | 医技护解包逻辑追加第四类【临床】核算单元角色映射，与 sqlserver/DIM_DEPT_ITEM_EXEC_RATIO.sql 新增的 CLINICAL_EXEC_RATIO / CLINICAL_HPS_DEPT_CODE / CLINICAL_HPS_DEPT_NAME 三列完成消费链路对接。具体落点：dim_exec_ratio_raw 追加 r.[CLINICAL_EXEC_RATIO] / r.[CLINICAL_HPS_DEPT_CODE] / r.[CLINICAL_HPS_DEPT_NAME] 三列投影；joined 追加 ISNULL(x.[CLINICAL_EXEC_RATIO], CAST(0.00000000 AS DECIMAL(18,8))) AS CLINICAL_EXEC_RATIO 与 x.[CLINICAL_HPS_DEPT_CODE] / x.[CLINICAL_HPS_DEPT_NAME] 投影（NULL 兜底 0 与既有医技护三路口径完全一致）；cte_role_unpivot 的 CROSS APPLY (VALUES ...) 数组末尾追加 ('临床', j.[CLINICAL_EXEC_RATIO], j.[CLINICAL_HPS_DEPT_CODE], j.[CLINICAL_HPS_DEPT_NAME]) 行项，VALUES 四列间距对齐重排。上游过滤（IS_ENABLED = 1 / 绩效大类剔除 / 时间窗口）、积分公式（数量 × RVU × 执行系数 × 执行比例）、GROUP BY 结构、下游 final CTE、JSON 快照、Envelope 双区块与全部占位符零改动。既有过滤链 u.[EXEC_RATIO] > 0 AND u.[HPS_DEPT_CODE] IS NOT NULL 天然覆盖临床行项：未配置临床规则时 EXEC_RATIO 兜底 0 被短路剔除，零副作用。
@@ -87,6 +88,7 @@ fact_raw AS (
         a.[项目名称]                                        AS PROJ_NAME,
         a.[执行科室代码]                                    AS EXEC_DEPT_ID,
         a.[执行科室]                                        AS EXEC_DEPT_NAME,
+        ISNULL(a.[来源], N'未知')                            AS SOURCE_TYPE,
         d.[DEPT_CODE]                                       AS EXEC_DEPT_CODE_KEY,
         CAST(SUM(CAST(a.[数量] AS DECIMAL(18,8))) AS DECIMAL(18,8)) AS QTY,
         CAST(SUM(CAST(a.[金额] AS DECIMAL(18,8))) AS DECIMAL(18,8)) AS AMOUNT
@@ -189,6 +191,7 @@ joined AS (
         f.[EXEC_DEPT_ID],
         f.[EXEC_DEPT_NAME],
         f.[EXEC_DEPT_CODE_KEY],
+        f.[SOURCE_TYPE],
         f.[PROJ_CODE],
         f.[PROJ_NAME],
         f.[QTY],
@@ -234,6 +237,7 @@ cte_role_unpivot AS (
         j.[PROJ_NAME],
         j.[ITEM_CAT_CODE],
         j.[ITEM_CAT_NAME],
+        j.[SOURCE_TYPE],
         -- 动态执行点数：随核算单元职系切换，未命中职系一律回退维表基线 RVU_VAL
         CAST(CASE
                  WHEN ds.[SERIES_CODE] = '1001' THEN ISNULL(j.[NURSE_EXEC_RVU_VAL], j.[RVU_VAL])
@@ -273,6 +277,7 @@ cte_role_unpivot AS (
         j.[PROJ_NAME],
         j.[ITEM_CAT_CODE],
         j.[ITEM_CAT_NAME],
+        j.[SOURCE_TYPE],
         CASE
             WHEN ds.[SERIES_CODE] = '1001' THEN ISNULL(j.[NURSE_EXEC_RVU_VAL], j.[RVU_VAL])
             WHEN ds.[SERIES_CODE] = '1011' THEN ISNULL(j.[CLINIC_EXEC_RVU_VAL], j.[RVU_VAL])
@@ -295,6 +300,7 @@ final AS (
         r.[PROJ_NAME],
         r.[ITEM_CAT_CODE],
         r.[ITEM_CAT_NAME],
+        r.[SOURCE_TYPE],
         r.[DYNAMIC_RVU_VAL]                                                                               AS RVU_VAL,
         r.[EXEC_COFF],
         r.[EXEC_ROLE],
@@ -317,7 +323,7 @@ final AS (
 
 INSERT INTO [dbo].[DWD_FIN_CALC_ALLOC1_DETAIL_LOG] (
     [CALC_YEAR], [CALC_MONTH], [ITEM_CODE], [ITEM_NAME], [SCRIPT_NAME],
-    [UNIT_CODE], [UNIT_NAME], [PROJ_CODE], [PROJ_NAME], [ITEM_CAT_CODE], [ITEM_CAT_NAME], [RVU_VAL], [EXEC_ROLE],
+    [UNIT_CODE], [UNIT_NAME], [PROJ_CODE], [PROJ_NAME], [ITEM_CAT_CODE], [ITEM_CAT_NAME], [RVU_VAL], [EXEC_ROLE], [SOURCE_TYPE],
     [FINAL_VALUE_TYPE], [FINAL_VALUE], [TOTAL_QTY], [CALC_PROCESS_TEXT], [CALC_DETAIL_JSON], [CREATE_TIME]
 )
 SELECT
@@ -334,6 +340,7 @@ SELECT
     f.[ITEM_CAT_NAME]                               AS [ITEM_CAT_NAME],
     CAST(f.[RVU_VAL] AS DECIMAL(18,8))              AS [RVU_VAL],
     f.[EXEC_ROLE]                                   AS [EXEC_ROLE],
+    f.[SOURCE_TYPE]                                 AS [SOURCE_TYPE],
     N'SCORE'                                        AS [FINAL_VALUE_TYPE],
     CAST(f.[EXEC_POINTS] AS DECIMAL(18,8))          AS [FINAL_VALUE],
     CAST(f.[QTY]         AS DECIMAL(18,8))          AS [TOTAL_QTY],
@@ -411,6 +418,7 @@ WITH CTE_DWD_READ_ALIAS AS (
         [ITEM_CAT_CODE]         AS [绩效核算大类代码],
         [ITEM_CAT_NAME]         AS [绩效核算大类名称],
         [EXEC_ROLE]             AS [执行角色],
+        [SOURCE_TYPE]           AS [就诊类型],
         [FINAL_VALUE_TYPE]      AS [值类型],
         [FINAL_VALUE]           AS [最终结果],
         [TOTAL_QTY]             AS [汇总数量],

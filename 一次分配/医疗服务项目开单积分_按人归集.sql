@@ -23,6 +23,7 @@
   4. ITEM_CODE 与按科室口径的 ITEM_MED_SVC_ORDER_SCORE 并存；若替换需改《一次分配最终绩效金额.sql》。
 
   修改日志：
+  2026-12-01 16:10:00 | 维度扩展 | 新增就诊类型 SOURCE_TYPE（来源=门诊/住院），进入聚合粒度与落库；唯一键同步扩展。
   2026-11-30 16:55:00 | 修复 | 无工号人员不再统一落 UNKNOWN：改用 HIS:<人员代码>，避免同单元同项目多未匹配人员撞唯一键。
   2026-11-30 15:55:00 | 口径对齐 | RVU 改按开单科室单元职系计算（逐行积分不变）；归集单元优先岗位系数、未匹配回退开单科室单元。
   2026-11-30 15:40:00 | 新建 | 按开单医生归集开单积分（单元由 cte_staff_post 决定），ITEM_CODE=ITEM_MED_SVC_ORDER_SCORE_BY_STAFF。
@@ -46,6 +47,7 @@ fact_raw AS (
         a.[开单科室代码]                                    AS ORDER_DEPT_ID,
         a.[开单人员代码]                                    AS ORDER_STAFF_ID,
         MAX(a.[开单人])                                     AS ORDER_STAFF_NAME,
+        ISNULL(a.[来源], N'未知')                            AS SOURCE_TYPE,
         CAST(SUM(CAST(a.[数量] AS DECIMAL(18,8))) AS DECIMAL(18,8)) AS QTY,
         CAST(SUM(CAST(a.[金额] AS DECIMAL(18,8))) AS DECIMAL(18,8)) AS AMOUNT
     FROM dbo.[PF临时医疗服务项目26A] AS a WITH (NOLOCK)
@@ -56,7 +58,8 @@ fact_raw AS (
         a.[项目代码],
         a.[项目名称],
         a.[开单科室代码],
-        a.[开单人员代码]
+        a.[开单人员代码],
+        a.[来源]
 ),
 
 -- ── Import CTE: RVU 维表（剔除绩效大类 1101 / 1043，全字段直连） ──
@@ -226,7 +229,8 @@ joined AS (
         END                                            AS STAFF_CODE,
         ISNULL(sn.[STAFF_NAME], ISNULL(f.[ORDER_STAFF_NAME], N'未知开单医生')) AS STAFF_NAME,
         f.[QTY],
-        f.[AMOUNT]
+        f.[AMOUNT],
+        f.[SOURCE_TYPE]
     FROM fact_raw AS f
     INNER JOIN dim_version_scope AS d
         ON f.[PROJ_CODE] = d.[PROJ_CODE]
@@ -259,6 +263,7 @@ agg AS (
         j.[UNIT_NAME],
         j.[STAFF_CODE],
         j.[STAFF_NAME],
+        j.[SOURCE_TYPE],
         j.[PROJ_CODE],
         j.[PROJ_NAME],
         j.[ITEM_CAT_CODE],
@@ -279,6 +284,7 @@ agg AS (
         j.[UNIT_NAME],
         j.[STAFF_CODE],
         j.[STAFF_NAME],
+        j.[SOURCE_TYPE],
         j.[PROJ_CODE],
         j.[PROJ_NAME],
         j.[ITEM_CAT_CODE],
@@ -295,6 +301,7 @@ final AS (
         a.[UNIT_NAME],
         a.[STAFF_CODE],
         a.[STAFF_NAME],
+        a.[SOURCE_TYPE],
         a.[PROJ_CODE],
         a.[PROJ_NAME],
         a.[ITEM_CAT_CODE],
@@ -314,7 +321,7 @@ final AS (
 
 INSERT INTO [dbo].[DWD_FIN_CALC_ALLOC1_DETAIL_LOG] (
     [CALC_YEAR], [CALC_MONTH], [ITEM_CODE], [ITEM_NAME], [SCRIPT_NAME],
-    [UNIT_CODE], [UNIT_NAME], [STAFF_CODE], [STAFF_NAME], [PROJ_CODE], [PROJ_NAME],
+    [UNIT_CODE], [UNIT_NAME], [STAFF_CODE], [STAFF_NAME], [SOURCE_TYPE], [PROJ_CODE], [PROJ_NAME],
     [ITEM_CAT_CODE], [ITEM_CAT_NAME], [RVU_VAL], [EXEC_ROLE],
     [FINAL_VALUE_TYPE], [FINAL_VALUE], [TOTAL_QTY], [CALC_PROCESS_TEXT], [CALC_DETAIL_JSON], [CREATE_TIME]
 )
@@ -328,6 +335,7 @@ SELECT
     f.[UNIT_NAME]                               AS [UNIT_NAME],
     f.[STAFF_CODE]                              AS [STAFF_CODE],
     f.[STAFF_NAME]                              AS [STAFF_NAME],
+    f.[SOURCE_TYPE]                             AS [SOURCE_TYPE],
     f.[PROJ_CODE]                               AS [PROJ_CODE],
     f.[PROJ_NAME]                               AS [PROJ_NAME],
     f.[ITEM_CAT_CODE]                           AS [ITEM_CAT_CODE],
@@ -406,6 +414,7 @@ WITH CTE_DWD_READ_ALIAS AS (
         [UNIT_NAME]             AS [核算单元名称],
         [STAFF_CODE]            AS [开单人工号],
         [STAFF_NAME]            AS [开单医生],
+        [SOURCE_TYPE]           AS [就诊类型],
         [PROJ_CODE]             AS [项目代码],
         [PROJ_NAME]             AS [项目名称],
         [ITEM_CAT_CODE]         AS [绩效核算大类代码],
