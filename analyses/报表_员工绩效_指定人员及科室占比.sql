@@ -1,18 +1,40 @@
 /* ===============================================================================
   Relative Path : analyses/报表_员工绩效_指定人员及科室占比.sql
-  报表名称: 员工月度绩效（扣除固定部分后）及科室内占比 · 指定人员
+  报表名称: 员工月度绩效（扣除固定部分后）· 科室内占比 · 人员标记及标记汇总
   数据源 : dbo.[ads_emp_monthly_performance_m]（仅此一表）
-  口径   : 个人值 = performance_after_fixed_deduction（扣除固定部分后绩效）
-           科室内合计 = 该核算单元 × 账期 内【全部员工】的合计（不受指定人员过滤影响）
-           占比 = 个人值 ÷ 科室内合计（合计为 0 时兜底 0.00%）
-  说明   : 最外层仅保留指定人员；如需换人，只改最后一层 WHERE 的工号清单
+  口径   :
+    个人值        = performance_after_fixed_deduction（扣除固定部分后绩效）
+    科室内合计    = 该「核算单元 × 账期」内【全部员工】合计（不受人员过滤影响）
+    科室内占比    = 个人值 ÷ 科室内合计 × 100
+    标记汇总      = 该「账期 × 人员标记」内所有成员合计
+    标记内占比    = 个人值 ÷ 标记汇总 × 100
+  人员标记:
+    外科门诊护士：潘晓蕾 1229 / 陆霜霜 129F / 祝洁 1091
+    外科病房护士：王朋 1269 / 刘诚诚 12DA / 李忠颖 1298 / 崔雯雯 2403 / 王晓庆 2322 / 许红娜 12AE
   修改日志：
+  2026-12-02 17:10:00 | 字段扩展 | 新增 [标记汇总] 与 [标记内占比百分比]；人员标记收敛为 staff_tag 映射表，避免多处硬编码。
   2026-12-02 16:55:00 | 字段扩展 | 新增 [人员标记]：1229/129F/1091=外科门诊护士；1269/12DA/1298/2403/2322/12AE=外科病房护士。
-  2026-12-02 16:40:00 | 新建 | 指定 9 人（潘晓蕾/陆霜霜/祝洁/王朋/刘诚诚/李忠颖/崔雯雯/王晓庆/许红娜）的月度绩效与科室占比。
+  2026-12-02 16:40:00 | 新建 | 指定 9 人的月度绩效与科室占比。
   =============================================================================== */
 
 WITH
--- ① 全量明细（用于计算科室内合计，不加人员过滤）
+-- ① 人员标记映射（唯一硬编码处，换人只改这里）
+staff_tag AS (
+    SELECT v.[staff_code], v.[tag_name]
+    FROM (VALUES
+              (N'1229', N'外科门诊护士'),
+              (N'129F', N'外科门诊护士'),
+              (N'1091', N'外科门诊护士'),
+              (N'1269', N'外科病房护士'),
+              (N'12DA', N'外科病房护士'),
+              (N'1298', N'外科病房护士'),
+              (N'2403', N'外科病房护士'),
+              (N'2322', N'外科病房护士'),
+              (N'12AE', N'外科病房护士')
+         ) AS v([staff_code], [tag_name])
+),
+
+-- ② 全量明细（用于科室合计，不加人员过滤）
 base AS (
     SELECT
         p.[year]                                    AS CALC_YEAR,
@@ -27,71 +49,67 @@ base AS (
       AND p.[month] IS NOT NULL
 ),
 
--- ② 科室内合计（全员工，不区分是否指定人员）
+-- ③ 科室内合计（全员工）
 dept_total AS (
     SELECT
-        b.[CALC_YEAR],
-        b.[CALC_MONTH],
-        b.[UNIT_CODE],
+        b.[CALC_YEAR], b.[CALC_MONTH], b.[UNIT_CODE],
         CAST(SUM(b.[PERF_VALUE]) AS DECIMAL(18,2)) AS DEPT_TOTAL
     FROM base AS b
     GROUP BY b.[CALC_YEAR], b.[CALC_MONTH], b.[UNIT_CODE]
 ),
 
--- ③ 明细 × 科室合计（此处仍保留全部人员）
-joined AS (
+-- ④ 指定人员（打上标记）
+tagged AS (
     SELECT
-        b.[CALC_YEAR],
-        b.[CALC_MONTH],
-        b.[UNIT_CODE],
-        b.[UNIT_NAME],
-        b.[STAFF_CODE],
-        b.[STAFF_NAME],
-        b.[PERF_VALUE],
-        d.[DEPT_TOTAL],
-        CAST(CASE
-                 WHEN ISNULL(d.[DEPT_TOTAL], 0) = 0 THEN CAST(0 AS DECIMAL(18,4))
-                 ELSE b.[PERF_VALUE] * 100.0 / d.[DEPT_TOTAL]
-             END AS DECIMAL(18,4)) AS DEPT_PERCENT
+        b.[CALC_YEAR], b.[CALC_MONTH], b.[UNIT_CODE], b.[UNIT_NAME],
+        b.[STAFF_CODE], b.[STAFF_NAME], b.[PERF_VALUE],
+        t.[tag_name] AS TAG_NAME
     FROM base AS b
-    LEFT JOIN dept_total AS d
-        ON d.[CALC_YEAR] = b.[CALC_YEAR]
-       AND d.[CALC_MONTH] = b.[CALC_MONTH]
-       AND d.[UNIT_CODE] = b.[UNIT_CODE]
+    INNER JOIN staff_tag AS t
+        ON t.[staff_code] = b.[STAFF_CODE]
+),
+
+-- ⑤ 标记汇总（该账期该标记内所有成员合计）
+mark_total AS (
+    SELECT
+        g.[CALC_YEAR], g.[CALC_MONTH], g.[TAG_NAME],
+        CAST(SUM(g.[PERF_VALUE]) AS DECIMAL(18,2)) AS MARK_TOTAL
+    FROM tagged AS g
+    GROUP BY g.[CALC_YEAR], g.[CALC_MONTH], g.[TAG_NAME]
 )
 
--- ④ 最外层：只保留指定人员
+-- ⑥ 出口：明细 + 科室合计/占比 + 标记汇总/占比
 SELECT
-    j.[CALC_YEAR]      AS [核算年份],
-    j.[CALC_MONTH]     AS [核算月份],
-    j.[UNIT_CODE]      AS [核算单元编码],
-    j.[UNIT_NAME]      AS [核算单元名称],
-    j.[STAFF_CODE]     AS [工号],
-    j.[STAFF_NAME]     AS [姓名],
-    -- 人员标记：按业务分组（门诊护士 / 病房护士）
-    CASE
-        WHEN j.[STAFF_CODE] IN (N'1229', N'129F', N'1091') THEN N'外科门诊护士'
-        WHEN j.[STAFF_CODE] IN (N'1269', N'12DA', N'1298', N'2403', N'2322', N'12AE') THEN N'外科病房护士'
-        ELSE N'未标记'
-    END                AS [人员标记],
-    j.[PERF_VALUE]     AS [扣除固定部分后绩效],
-    j.[DEPT_TOTAL]     AS [科室内合计],
-    j.[DEPT_PERCENT]   AS [科室内占比百分比]
-FROM joined AS j
-WHERE 1=1
-  AND j.[STAFF_CODE] IN (
-        N'1229',  -- 潘晓蕾
-        N'129F',  -- 陆霜霜
-        N'1091',  -- 祝洁
-        N'1269',  -- 王朋
-        N'12DA',  -- 刘诚诚
-        N'1298',  -- 李忠颖
-        N'2403',  -- 崔雯雯
-        N'2322',  -- 王晓庆
-        N'12AE'   -- 许红娜
-  )
+    t.[CALC_YEAR]      AS [核算年份],
+    t.[CALC_MONTH]     AS [核算月份],
+    t.[UNIT_CODE]      AS [核算单元编码],
+    t.[UNIT_NAME]      AS [核算单元名称],
+    t.[STAFF_CODE]     AS [工号],
+    t.[STAFF_NAME]     AS [姓名],
+    t.[TAG_NAME]       AS [人员标记],
+    t.[PERF_VALUE]     AS [扣除固定部分后绩效],
+    d.[DEPT_TOTAL]     AS [科室内合计],
+    CAST(CASE
+             WHEN ISNULL(d.[DEPT_TOTAL], 0) = 0 THEN CAST(0 AS DECIMAL(18,4))
+             ELSE t.[PERF_VALUE] * 100.0 / d.[DEPT_TOTAL]
+         END AS DECIMAL(18,4)) AS [科室内占比百分比],
+    m.[MARK_TOTAL]     AS [标记汇总],
+    CAST(CASE
+             WHEN ISNULL(m.[MARK_TOTAL], 0) = 0 THEN CAST(0 AS DECIMAL(18,4))
+             ELSE t.[PERF_VALUE] * 100.0 / m.[MARK_TOTAL]
+         END AS DECIMAL(18,4)) AS [标记内占比百分比]
+FROM tagged AS t
+LEFT JOIN dept_total AS d
+    ON d.[CALC_YEAR] = t.[CALC_YEAR]
+   AND d.[CALC_MONTH] = t.[CALC_MONTH]
+   AND d.[UNIT_CODE] = t.[UNIT_CODE]
+LEFT JOIN mark_total AS m
+    ON m.[CALC_YEAR] = t.[CALC_YEAR]
+   AND m.[CALC_MONTH] = t.[CALC_MONTH]
+   AND m.[TAG_NAME] = t.[TAG_NAME]
 ORDER BY
-    j.[CALC_YEAR] DESC,
-    j.[CALC_MONTH] DESC,
-    j.[UNIT_CODE],
-    j.[STAFF_CODE];
+    t.[CALC_YEAR] DESC,
+    t.[CALC_MONTH] DESC,
+    t.[TAG_NAME],
+    t.[UNIT_CODE],
+    t.[STAFF_CODE];
