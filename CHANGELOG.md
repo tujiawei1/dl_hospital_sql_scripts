@@ -1,3 +1,10 @@
+## [2026-12-06 10:30:00] 新增导出模板表与二次分配导出模板种子
+
+- **新增 DDL**：`sqlserver/dim_export_template.sql`（`template_code/org_code/columns_json/enabled`，唯一约束）
+- **新增种子**：`sqlserver/seed/dim_export_template_secondary_alloc.sql`（1001 模板：期初列紧随科别，五个空列仅表头）
+- **背景**：`dim_custom_asset.path` 为 NVARCHAR(200)，放不下列定义 JSON，故独立建表，避免扩列污染既有定制登记表。
+- **验证**：本地执行建表 + 种子成功（json_len=419）。
+
 ## [2026-12-03 15:15:00] 新增报表：各年月×开单科室开单总金额
 
 - **新增文件**：`analyses/报表_开单科室月度金额_PF临时医疗服务项目26A.sql`
