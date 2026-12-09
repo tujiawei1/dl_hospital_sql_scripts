@@ -1,3 +1,9 @@
+## [2026-12-09 10:16:00] 新增诊断：孤儿账号（用户-员工断链）
+
+- **新增文件**：`sqlserver/diag/diag_orphan_user_staff_link.sql`（只读）
+- **结论**：335 个有效用户中 18 个 `staff_id` 指向不存在的员工，导致工号/科室/岗位为空。
+- **修复建议**：按清单补建员工并回填 `staff_id`，或清空 `staff_id`（需业务确认）。
+
 ## [2026-12-06 10:30:00] 新增导出模板表与二次分配导出模板种子
 
 - **新增 DDL**：`sqlserver/dim_export_template.sql`（`template_code/org_code/columns_json/enabled`，唯一约束）
