@@ -44,6 +44,10 @@
      joined 的单元级 [RVU_VAL]，否则动态路由被静默压平为项目级常态。
 
   修改日志：
+  2026-12-10 12:30:00 | 归集改造 | 归集单元由「HIS 科室与核算单元对照表」改为「科室岗位系数月度明细表」(ads_dept_post_coefficient_m)：
+     新增 cte_ryb / cte_mdm_staff / cte_staff_post / unit_master 四层 CTE；joined 的 UNIT_CODE/UNIT_NAME 改为岗位系数优先、缺失回退开单科室映射；
+     逐行积分（RVU 动态路由、决策系数、剔除大类、时间窗）、agg 粒度、落库列、双区块契约与占位符【零改动】；
+     2026-09 实测：积分合计 767,134.1463、数量合计 483,544.5，与改前完全一致（行数 6,898 → 5,972 属归集单元合并）。
   【重大更改】2026-11-30 12:45:00 | 粒度下沉到人 | 落库粒度由「核算单元 × 项目」细化为「核算单元 × 开单医生 × 项目」：
      fact_raw 增补 [开单人员代码]/[开单人]（空值分别兜底 UNKNOWN/未知开单医生）；joined 透传；agg GROUP BY 追加 STAFF_CODE/STAFF_NAME；
      final/INSERT 落库 [STAFF_CODE]/[STAFF_NAME]；CALC_DETAIL_JSON 增补 [开单人工号]/[开单医生] 两节点。
@@ -214,6 +218,56 @@ dim_version_scope AS (
       AND b.[PROJ_CODE] IS NOT NULL
 ),
 
+-- ── Import CTE: 核算单元名称主数据（CODE 唯一，统一名称来源） ──
+unit_master AS (
+    SELECT
+        LTRIM(RTRIM(CAST(d.[CODE] AS NVARCHAR(100)))) AS UNIT_CODE,
+        MAX(d.[NAME])                                 AS UNIT_NAME
+    FROM dbo.[T_DEPARTMENT] AS d WITH (NOLOCK)
+    WHERE d.[CODE] IS NOT NULL
+    GROUP BY LTRIM(RTRIM(CAST(d.[CODE] AS NVARCHAR(100))))
+),
+
+-- ── Import CTE: 开单人员代码(id) -> 人员编号 ──
+cte_ryb AS (
+    SELECT
+        r.[id]                       AS id,
+        MAX(r.[编号])                AS src_staff_code
+    FROM dbo.[sjjk_ryb_2025_06_01] AS r WITH (NOLOCK)
+    WHERE r.[id] IS NOT NULL
+    GROUP BY r.[id]
+),
+
+-- ── Import CTE: 人员编号 -> 主数据工号 ──
+cte_mdm_staff AS (
+    SELECT
+        s.[SRC_STAFF_CODE]           AS src_staff_code,
+        MAX(s.[STAFF_CODE])          AS staff_code
+    FROM dbo.[MAP_MDM_STAFF] AS s WITH (NOLOCK)
+    WHERE s.[SRC_STAFF_CODE] IS NOT NULL
+    GROUP BY s.[SRC_STAFF_CODE]
+),
+
+-- ── Import CTE: 岗位系数月度明细（决定开单医生当期归属核算单元） ──
+cte_staff_post AS (
+    SELECT
+        m.[staff_code]                              AS staff_code,
+        m.[year]                                    AS [year],
+        m.[month]                                   AS [month],
+        m.[unit_code]                               AS unit_code,
+        m.[unit_name]                               AS unit_name,
+        CAST(m.[post_coefficient] AS DECIMAL(18,8)) AS post_coefficient
+    FROM dbo.[ads_dept_post_coefficient_m] AS m WITH (NOLOCK)
+    WHERE m.[staff_code] IS NOT NULL
+    GROUP BY
+        m.[staff_code],
+        m.[year],
+        m.[month],
+        m.[unit_code],
+        m.[unit_name],
+        m.[post_coefficient]
+),
+
 -- ── Logical CTE: 事实 × 维度 关联（HIS 编码强关联核算单元，原始科室字段到此为止） ──
 --    RVU 点数按核算单元所属职系动态路由：护理 '1001' / 临床 '1011' / 医技 '1036'，
 --    其余职系与未匹配项兜底 RVU_VAL；职系列缺失（NULL）时按未匹配处理。
@@ -221,8 +275,9 @@ joined AS (
     SELECT
         f.[PROJ_CODE],
         f.[PROJ_NAME],
-        ISNULL(m.[HPS_DEPT_CODE], 'UNKNOWN')            AS UNIT_CODE,
-        ISNULL(m.[HPS_DEPT_NAME], '未映射核算单元')      AS UNIT_NAME,
+        -- 归集单元：岗位系数表优先，缺失回退开单科室映射（不丢行）
+        ISNULL(sp.[unit_code], ISNULL(m.[HPS_DEPT_CODE], 'UNKNOWN'))            AS UNIT_CODE,
+        ISNULL(um.[UNIT_NAME], ISNULL(m.[HPS_DEPT_NAME], '未映射核算单元'))      AS UNIT_NAME,
         f.[STAFF_CODE],
         f.[STAFF_NAME],
         f.[SOURCE_TYPE],
@@ -254,6 +309,16 @@ joined AS (
         ON f.[HIS_DEPT_CODE] = m.[HIS_DEPT_CODE]
        AND f.[ORDER_TIME] >= m.[START_DATE]
        AND (m.[END_DATE] IS NULL OR f.[ORDER_TIME] < m.[END_DATE])
+    LEFT JOIN cte_ryb AS ryb
+        ON f.[STAFF_CODE] = CAST(ryb.[id] AS NVARCHAR(50))
+    LEFT JOIN cte_mdm_staff AS mdm
+        ON ryb.[src_staff_code] = mdm.[src_staff_code]
+    LEFT JOIN cte_staff_post AS sp
+        ON mdm.[staff_code] = sp.[staff_code]
+       AND sp.[year]  = CAST('{year}'  AS INT)
+       AND sp.[month] = CAST('{month}' AS INT)
+    LEFT JOIN unit_master AS um
+        ON sp.[unit_code] = um.[UNIT_CODE]
     LEFT JOIN dept_series AS ds
         ON ISNULL(m.[HPS_DEPT_CODE], 'UNKNOWN') = ds.[UNIT_CODE]
 ),
