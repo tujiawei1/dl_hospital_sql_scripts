@@ -1,3 +1,9 @@
+## [2026-12-10 11:30:00] 新增字典项：医院感控考核小组
+
+- **新增文件**：`sqlserver/seed/sys_dict_reward_item_gankong_group.sql`（幂等）
+- **内容**：`sys_dict` 中 `dict_type_code='reward_item'` 新增 `100007 / 医院感控考核小组`，状态启用、排序 0
+- **执行情况**：已在本地库执行成功（现有 100001~100007 共 7 项）
+
 ## [2026-12-09 10:16:00] 新增诊断：孤儿账号（用户-员工断链）
 
 - **新增文件**：`sqlserver/diag/diag_orphan_user_staff_link.sql`（只读）
